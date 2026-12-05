@@ -158,7 +158,7 @@ class BrowserActivity : ComponentActivity() {
                     Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
                         AndroidView(
                             factory = { ctx ->
-                                WebView(ctx).also { wv ->
+                                WebView(ctx).apply { layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT) }.also { wv ->
                                     mainWebView = wv
                                     setupWebView(wv, { progress = it }, { if (it.isNotBlank()) currentTitle = it })
                                     wv.loadUrl(baseUrl)
@@ -179,7 +179,7 @@ class BrowserActivity : ComponentActivity() {
                             }
                             AndroidView(
                                 factory = { ctx ->
-                                    WebView(ctx).also { wv ->
+                                    WebView(ctx).apply { layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT) }.also { wv ->
                                         splitWebView = wv
                                         setupWebView(wv, {}, {})
                                         wv.loadUrl("https://www.google.com")
@@ -221,7 +221,8 @@ class BrowserActivity : ComponentActivity() {
             allowFileAccess = true
             allowContentAccess = true
             useWideViewPort = true
-            loadWithOverviewMode = true
+            loadWithOverviewMode = false
+            mediaPlaybackRequiresUserGesture = false
             setSupportZoom(true)
             builtInZoomControls = true
             displayZoomControls = false
