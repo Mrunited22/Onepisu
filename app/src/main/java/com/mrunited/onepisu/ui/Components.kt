@@ -55,33 +55,16 @@ fun ServiceGroupCard(
                     .clip(RoundedCornerShape(10.dp))
                     .background(Color(service.badgeColorHex))
             ) {
-                Text(
-                    text = service.name.take(1).uppercase(),
-                    color = Color.White,
-                    fontWeight = FontWeight.ExtraBold,
-                    fontSize = 18.sp
-                )
+                Text(service.name.take(1).uppercase(), color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 18.sp)
             }
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = service.name,
-                    color = TextPrimary,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 16.sp
-                )
-                Text(
-                    text = "${accounts.size}/100 slot",
-                    color = TextSecondary,
-                    fontSize = 12.sp
-                )
+                Text(service.name, color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                Text("${accounts.size}/100 slot", color = TextSecondary, fontSize = 12.sp)
             }
             IconButton(
                 onClick = onAddSlot,
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .border(1.5.dp, GoldAccent, CircleShape)
+                modifier = Modifier.size(34.dp).clip(CircleShape).border(1.5.dp, GoldAccent, CircleShape)
             ) {
                 Icon(Icons.Default.Add, contentDescription = "Tambah Slot", tint = GoldAccent, modifier = Modifier.size(18.dp))
             }
@@ -98,10 +81,7 @@ fun ServiceGroupCard(
             val rows = accounts.chunked(2)
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 rows.forEach { pair ->
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                         pair.forEach { acc ->
                             Box(modifier = Modifier.weight(1f)) {
                                 AccountCard(
@@ -139,16 +119,10 @@ fun AccountCard(
             .border(1.dp, NavyBorder, RoundedCornerShape(14.dp))
             .padding(10.dp)
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxWidth()
-        ) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
             Box(
                 contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(26.dp)
-                    .clip(RoundedCornerShape(7.dp))
-                    .background(badgeColor)
+                modifier = Modifier.size(26.dp).clip(RoundedCornerShape(7.dp)).background(badgeColor)
             ) {
                 Text(badgeLetter, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
             }
@@ -163,22 +137,16 @@ fun AccountCard(
                 modifier = Modifier.weight(1f)
             )
             Icon(
-                imageVector = if (account.isFavorite) Icons.Default.Star else Icons.Default.StarBorder,
+                imageVector = Icons.Default.Star,
                 contentDescription = "Favorit",
-                tint = if (account.isFavorite) GoldAccent else TextSecondary,
-                modifier = Modifier
-                    .size(20.dp)
-                    .clickable { onToggleFav() }
+                tint = if (account.isFavorite) GoldAccent else NavyBorder,
+                modifier = Modifier.size(20.dp).clickable { onToggleFav() }
             )
         }
 
         Spacer(Modifier.height(10.dp))
 
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
@@ -188,12 +156,7 @@ fun AccountCard(
                     .clickable { onOpen() }
                     .padding(vertical = 8.dp)
             ) {
-                Text(
-                    text = "BUKA",
-                    color = Color.White,
-                    fontWeight = FontWeight.ExtraBold,
-                    fontSize = 13.sp
-                )
+                Text("BUKA", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 13.sp)
             }
 
             Box(
@@ -205,12 +168,7 @@ fun AccountCard(
                     .border(1.dp, NavyBorder, RoundedCornerShape(10.dp))
                     .clickable { onMore() }
             ) {
-                Icon(
-                    imageVector = Icons.Default.MoreHoriz,
-                    contentDescription = "Menu",
-                    tint = GoldAccent,
-                    modifier = Modifier.size(18.dp)
-                )
+                Icon(Icons.Default.MoreVert, contentDescription = "Menu", tint = GoldAccent, modifier = Modifier.size(18.dp))
             }
         }
     }
@@ -221,13 +179,13 @@ fun AboutOnepisuDialog(onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = NavyCard,
-        title = { Text("Onepisu v1.0.0", color = TextPrimary, fontWeight = FontWeight.Bold) },
+        title = { Text("Onepisu v1.1.0", color = TextPrimary, fontWeight = FontWeight.Bold) },
         text = {
             Text(
                 text = "Semua AI, Sosmed & Gmail dalam satu aplikasi tanpa server.\n\n" +
-                    "• Multi-Akun (Cookie-Swap): Klik + untuk membuat hingga 100 slot per layanan. Setiap slot menyimpan sesi cookie-nya secara lokal.\n\n" +
-                    "• Split Screen (55% / 45%): Di dalam browser, tekan ikon Split untuk membuka Google di bagian bawah sambil berbagi sesi login.\n\n" +
-                    "• Tips Gmail & AI: User-Agent sudah disamarkan sebagai Chrome agar login Google & Cloudflare lebih lancar. Jika suatu saat login Google ditolak, login lewat browser PC/HP lalu pakai fitur Import Cookie di menu '...'.\n\n" +
+                    "• Multi-Akun (Cookie-Swap): Klik + untuk membuat hingga 100 slot per layanan. Ganti akun kini instan karena cache web tidak dihapus.\n\n" +
+                    "• Split Screen (55% / 45%): Di dalam browser, tekan tombol Split untuk membuka Google di bagian bawah sambil berbagi sesi login.\n\n" +
+                    "• Tips Gmail & AI: User-Agent sudah disamarkan sebagai Chrome. Jika login Google ditolak, login lewat browser biasa lalu pakai fitur Import Cookie di menu titik tiga.\n\n" +
                     "• Sync Offline: Gunakan Export/Import Sync JSON di tab Akun untuk memindahkan seluruh profil dan cookie ke HP lain.",
                 color = TextSecondary,
                 fontSize = 13.sp,
@@ -235,9 +193,7 @@ fun AboutOnepisuDialog(onDismiss: () -> Unit) {
             )
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("TUTUP", color = GoldAccent)
-            }
+            TextButton(onClick = onDismiss) { Text("TUTUP", color = GoldAccent) }
         }
     )
 }

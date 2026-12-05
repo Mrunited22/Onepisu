@@ -148,16 +148,12 @@ fun OnepisuDashboard(vault: CookieVault) {
             Spacer(Modifier.height(12.dp))
 
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                Image(
-                    painter = painterResource(id = R.drawable.ic_hat_fg),
-                    contentDescription = "Onepisu Logo",
-                    modifier = Modifier.size(54.dp)
-                )
+                Image(painter = painterResource(id = R.drawable.ic_hat_fg), contentDescription = "Onepisu Logo", modifier = Modifier.size(54.dp))
                 Spacer(Modifier.width(10.dp))
                 Column {
                     Text("Onepisu", color = TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold)
                     Text("Semua AI, Sosmed & Mail • Satu Aplikasi", color = GoldAccent, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                    Text("v1.0.0 • ${appState.accounts.size} slot akun tersimpan", color = TextSecondary, fontSize = 11.sp)
+                    Text("v1.1.0 • ${appState.accounts.size} slot akun tersimpan", color = TextSecondary, fontSize = 11.sp)
                 }
             }
 
@@ -229,11 +225,7 @@ fun OnepisuDashboard(vault: CookieVault) {
             Spacer(Modifier.height(12.dp))
 
             if (isSwitching) {
-                LinearProgressIndicator(
-                    color = GoldAccent,
-                    trackColor = NavyCard,
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
-                )
+                LinearProgressIndicator(color = GoldAccent, trackColor = NavyCard, modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp))
             }
 
             val query = searchQuery.trim().lowercase()
@@ -264,10 +256,9 @@ fun OnepisuDashboard(vault: CookieVault) {
                             onAddSlot = { addSlotForService(svc) },
                             onOpenAccount = { openAccount(it) },
                             onToggleFavorite = { acc ->
-                                val next = appState.accounts.map {
+                                updateAndSave(appState.copy(accounts = appState.accounts.map {
                                     if (it.id == acc.id) it.copy(isFavorite = !it.isFavorite) else it
-                                }
-                                updateAndSave(appState.copy(accounts = next))
+                                }))
                             },
                             onMoreClick = { menuTargetAccount = it }
                         )
@@ -307,7 +298,7 @@ fun OnepisuDashboard(vault: CookieVault) {
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Icon(Icons.Default.FileUpload, contentDescription = null, tint = GoldAccent, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Default.Share, contentDescription = null, tint = GoldAccent, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text("Export Sync", color = TextPrimary, fontSize = 12.sp)
                             }
@@ -317,7 +308,7 @@ fun OnepisuDashboard(vault: CookieVault) {
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Icon(Icons.Default.FileDownload, contentDescription = null, tint = GoldAccent, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Default.Add, contentDescription = null, tint = GoldAccent, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text("Import Sync", color = TextPrimary, fontSize = 12.sp)
                             }
@@ -336,10 +327,9 @@ fun OnepisuDashboard(vault: CookieVault) {
                                         badgeLetter = svc?.name?.take(1)?.uppercase() ?: "?",
                                         onOpen = { openAccount(acc) },
                                         onToggleFav = {
-                                            val next = appState.accounts.map {
+                                            updateAndSave(appState.copy(accounts = appState.accounts.map {
                                                 if (it.id == acc.id) it.copy(isFavorite = !it.isFavorite) else it
-                                            }
-                                            updateAndSave(appState.copy(accounts = next))
+                                            }))
                                         },
                                         onMore = { menuTargetAccount = acc }
                                     )
@@ -369,7 +359,7 @@ fun OnepisuDashboard(vault: CookieVault) {
                         Text("Ubah Nama Slot", color = TextPrimary)
                     }
                     TextButton(onClick = { menuTargetAccount = null; importCookieTarget = acc }) {
-                        Icon(Icons.Default.FileDownload, contentDescription = null, tint = GoldAccent)
+                        Icon(Icons.Default.Add, contentDescription = null, tint = GoldAccent)
                         Spacer(Modifier.width(8.dp))
                         Text("Import Cookie (JSON / cookies.txt)", color = TextPrimary)
                     }
@@ -379,7 +369,7 @@ fun OnepisuDashboard(vault: CookieVault) {
                         Toast.makeText(context, "Cookie disalin (${acc.cookies.size} item)", Toast.LENGTH_SHORT).show()
                         menuTargetAccount = null
                     }) {
-                        Icon(Icons.Default.FileUpload, contentDescription = null, tint = GoldAccent)
+                        Icon(Icons.Default.Share, contentDescription = null, tint = GoldAccent)
                         Spacer(Modifier.width(8.dp))
                         Text("Export Cookie ke Clipboard", color = TextPrimary)
                     }
@@ -399,8 +389,7 @@ fun OnepisuDashboard(vault: CookieVault) {
                         Text("Reset / Bersihkan Sesi", color = AmberOrange)
                     }
                     TextButton(onClick = {
-                        val next = appState.accounts.filterNot { it.id == acc.id }
-                        updateAndSave(appState.copy(accounts = next))
+                        updateAndSave(appState.copy(accounts = appState.accounts.filterNot { it.id == acc.id }))
                         menuTargetAccount = null
                     }) {
                         Icon(Icons.Default.Delete, contentDescription = null, tint = Color(0xFFEF4444))
@@ -409,9 +398,7 @@ fun OnepisuDashboard(vault: CookieVault) {
                     }
                 }
             },
-            confirmButton = {
-                TextButton(onClick = { menuTargetAccount = null }) { Text("TUTUP", color = GoldAccent) }
-            }
+            confirmButton = { TextButton(onClick = { menuTargetAccount = null }) { Text("TUTUP", color = GoldAccent) } }
         )
     }
 
@@ -448,13 +435,7 @@ fun OnepisuDashboard(vault: CookieVault) {
                 Column {
                     Text("Tempel JSON (Onepisu / EditThisCookie) atau format Netscape cookies.txt:", color = TextSecondary, fontSize = 12.sp)
                     Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = rawCookie,
-                        onValueChange = { rawCookie = it },
-                        placeholder = { Text("[{\"name\":\"...\", \"value\":\"...\"}]") },
-                        minLines = 4,
-                        maxLines = 8
-                    )
+                    OutlinedTextField(value = rawCookie, onValueChange = { rawCookie = it }, placeholder = { Text("[{\"name\":\"...\", \"value\":\"...\"}]") }, minLines = 4, maxLines = 8)
                 }
             },
             confirmButton = {
@@ -527,12 +508,12 @@ fun OnepisuDashboard(vault: CookieVault) {
                         Text("Tambah Layanan / Server Termux", color = TextPrimary)
                     }
                     TextButton(onClick = { showMenuDialog = false; exportSyncLauncher.launch("onepisu_sync.json") }) {
-                        Icon(Icons.Default.FileUpload, contentDescription = null, tint = GoldAccent)
+                        Icon(Icons.Default.Share, contentDescription = null, tint = GoldAccent)
                         Spacer(Modifier.width(8.dp))
                         Text("Export Backup Sync (JSON)", color = TextPrimary)
                     }
                     TextButton(onClick = { showMenuDialog = false; importSyncLauncher.launch(arrayOf("application/json", "*/*")) }) {
-                        Icon(Icons.Default.FileDownload, contentDescription = null, tint = GoldAccent)
+                        Icon(Icons.Default.Add, contentDescription = null, tint = GoldAccent)
                         Spacer(Modifier.width(8.dp))
                         Text("Import Backup Sync (JSON)", color = TextPrimary)
                     }
@@ -547,7 +528,5 @@ fun OnepisuDashboard(vault: CookieVault) {
         )
     }
 
-    if (showAboutDialog) {
-        AboutOnepisuDialog(onDismiss = { showAboutDialog = false })
-    }
+    if (showAboutDialog) AboutOnepisuDialog(onDismiss = { showAboutDialog = false })
 }

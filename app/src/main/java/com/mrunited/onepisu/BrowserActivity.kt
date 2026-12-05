@@ -14,13 +14,18 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -121,10 +126,9 @@ class BrowserActivity : ComponentActivity() {
                             Text(slotName, color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(currentTitle, color = TextSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                        IconButton(onClick = { isSplit = !isSplit }) {
-                            Icon(Icons.Default.ViewAgenda, contentDescription = "Split Google", tint = if (isSplit) GoldAccent else TextSecondary)
-                        }
-                        IconButton(onClick = {
+                        ToolbarChip("Split", isSplit) { isSplit = !isSplit }
+                        Spacer(Modifier.width(4.dp))
+                        ToolbarChip("PC", isDesktop) {
                             isDesktop = !isDesktop
                             mainWebView?.let { wv ->
                                 wv.settings.userAgentString = if (isDesktop) DESKTOP_UA else MOBILE_UA
@@ -132,9 +136,7 @@ class BrowserActivity : ComponentActivity() {
                                 wv.settings.loadWithOverviewMode = isDesktop
                                 wv.reload()
                             }
-                            Toast.makeText(this@BrowserActivity, if (isDesktop) "Mode Desktop aktif" else "Mode Mobile aktif", Toast.LENGTH_SHORT).show()
-                        }) {
-                            Icon(if (isDesktop) Icons.Default.Computer else Icons.Default.Smartphone, contentDescription = "Desktop Toggle", tint = if (isDesktop) GoldAccent else TextSecondary)
+                            Toast.makeText(this@BrowserActivity, if (isDesktop) "Mode Desktop" else "Mode Mobile", Toast.LENGTH_SHORT).show()
                         }
                         IconButton(onClick = { mainWebView?.reload() }) {
                             Icon(Icons.Default.Refresh, contentDescription = "Reload", tint = GoldAccent)
@@ -192,6 +194,20 @@ class BrowserActivity : ComponentActivity() {
         }
     }
 
+    @Composable
+    private fun ToolbarChip(label: String, active: Boolean, onClick: () -> Unit) {
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .background(if (active) GoldAccent else NavyCardInner)
+                .border(1.dp, if (active) GoldAccent else NavyBorder, RoundedCornerShape(8.dp))
+                .clickable { onClick() }
+                .padding(horizontal = 8.dp, vertical = 5.dp)
+        ) {
+            Text(label, color = if (active) Color(0xFF0F172A) else TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        }
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     private fun setupWebView(webView: WebView, onProgress: (Int) -> Unit, onTitle: (String) -> Unit) {
         val cm = CookieManager.getInstance()
@@ -235,7 +251,6 @@ class BrowserActivity : ComponentActivity() {
                 if (!url.isNullOrBlank() && (url.startsWith("http://") || url.startsWith("https://"))) {
                     visitedOrigins.add(vault.normalizeOrigin(url))
                 }
-                CookieManager.getInstance().flush()
             }
         }
 
@@ -300,6 +315,7 @@ class BrowserActivity : ComponentActivity() {
 
     private fun saveCookiesAndClose() {
         uiScope.launch {
+            CookieManager.getInstance().flush()
             if (slotId.isNotBlank()) vault.snapshotActiveCookiesToAccount(slotId, visitedOrigins)
             finish()
         }
@@ -307,6 +323,7 @@ class BrowserActivity : ComponentActivity() {
 
     override fun onPause() {
         super.onPause()
+        CookieManager.getInstance().flush()
         if (slotId.isNotBlank()) {
             uiScope.launch { vault.snapshotActiveCookiesToAccount(slotId, visitedOrigins) }
         }

@@ -20,7 +20,6 @@ class CookieVault(private val context: Context) {
     private val commonAuthOrigins = listOf(
         "https://accounts.google.com",
         "https://www.google.com",
-        "https://myaccount.google.com",
         "https://mail.google.com",
         "https://m.facebook.com",
         "https://www.facebook.com"
@@ -33,16 +32,14 @@ class CookieVault(private val context: Context) {
             return initial
         }
         return try {
-            val root = JSONObject(stateFile.readText())
-            parseStateJson(root)
+            parseStateJson(JSONObject(stateFile.readText()))
         } catch (e: Exception) {
             DefaultCatalog.createInitialState()
         }
     }
 
     fun saveState(state: AppState) {
-        val json = serializeStateJson(state)
-        stateFile.writeText(json.toString(2))
+        stateFile.writeText(serializeStateJson(state).toString())
     }
 
     fun exportSyncJson(state: AppState): String = serializeStateJson(state).toString(2)
@@ -57,19 +54,14 @@ class CookieVault(private val context: Context) {
             if (existing == null) {
                 currentById[acc.id] = acc
             } else {
-                val mergedCookies = mergeCookieLists(existing.cookies, acc.cookies)
-                val mergedOrigins = (existing.visitedOrigins + acc.visitedOrigins).distinct()
                 currentById[acc.id] = existing.copy(
                     isFavorite = existing.isFavorite || acc.isFavorite,
-                    cookies = mergedCookies,
-                    visitedOrigins = mergedOrigins
+                    cookies = mergeCookieLists(existing.cookies, acc.cookies),
+                    visitedOrigins = (existing.visitedOrigins + acc.visitedOrigins).distinct()
                 )
             }
         }
-        val next = current.copy(
-            services = mergedServices,
-            accounts = currentById.values.toList()
-        )
+        val next = current.copy(services = mergedServices, accounts = currentById.values.toList())
         saveState(next)
         return next
     }
@@ -94,11 +86,8 @@ class CookieVault(private val context: Context) {
         val list = mutableListOf<CookieEntry>()
 
         if (trimmed.startsWith("[") || trimmed.startsWith("{")) {
-            val arr = if (trimmed.startsWith("[")) {
-                JSONArray(trimmed)
-            } else {
-                JSONObject(trimmed).optJSONArray("cookies") ?: JSONArray()
-            }
+            val arr = if (trimmed.startsWith("[")) JSONArray(trimmed)
+            else JSONObject(trimmed).optJSONArray("cookies") ?: JSONArray()
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
                 val name = obj.optString("name")
@@ -108,7 +97,7 @@ class CookieVault(private val context: Context) {
                 val cleanHost = domain.trimStart('.')
                 val url = obj.optString("url").ifBlank { "https://$cleanHost" }
                 val path = obj.optString("path", "/")
-                list.add(CookieEntry(url = url, domain = domain, name = name, value = value, path = path))
+                list.add(CookieEntry(url, domain, name, value, path))
             }
         } else {
             trimmed.lines().forEach { line ->
@@ -121,16 +110,7 @@ class CookieVault(private val context: Context) {
                         val name = parts[5].trim()
                         val value = parts[6].trim()
                         if (name.isNotEmpty()) {
-                            val cleanHost = domain.trimStart('.')
-                            list.add(
-                                CookieEntry(
-                                    url = "https://$cleanHost",
-                                    domain = domain,
-                                    name = name,
-                                    value = value,
-                                    path = path
-                                )
-                            )
+                            list.add(CookieEntry("https://${domain.trimStart('.')}", domain, name, value, path))
                         }
                     }
                 }
@@ -160,7 +140,6 @@ class CookieVault(private val context: Context) {
 
         val captured = withContext(Dispatchers.Main) {
             val cm = CookieManager.getInstance()
-            cm.flush()
             val out = mutableListOf<CookieEntry>()
             val seen = HashSet<String>()
             for (origin in origins) {
@@ -173,7 +152,7 @@ class CookieVault(private val context: Context) {
                         val value = pair.substring(idx + 1).trim()
                         val key = "$host|$name"
                         if (name.isNotEmpty() && seen.add(key)) {
-                            out.add(CookieEntry(url = origin, domain = host, name = name, value = value, path = "/"))
+                            out.add(CookieEntry(origin, host, name, value, "/"))
                         }
                     }
                 }
@@ -183,9 +162,7 @@ class CookieVault(private val context: Context) {
 
         val merged = mergeCookieLists(target.cookies, captured)
         val updatedAccounts = state.accounts.map {
-            if (it.id == accountId) {
-                it.copy(cookies = merged, visitedOrigins = origins.toList().takeLast(30))
-            } else it
+            if (it.id == accountId) it.copy(cookies = merged, visitedOrigins = origins.toList().takeLast(20)) else it
         }
         saveState(state.copy(accounts = updatedAccounts))
     }
@@ -201,21 +178,27 @@ class CookieVault(private val context: Context) {
         val targetAccount = freshState.accounts.find { it.id == targetAccountId } ?: return
 
         if (previousId != targetAccountId) {
-            clearWebViewSession()
+            clearCookiesOnly()
             injectCookies(targetAccount.cookies)
             saveState(freshState.copy(activeAccountId = targetAccountId))
         }
     }
 
-    suspend fun clearWebViewSession() {
+    suspend fun clearCookiesOnly() {
         withContext(Dispatchers.Main) {
             val cm = CookieManager.getInstance()
             suspendCancellableCoroutine<Unit> { cont ->
                 cm.removeAllCookies {
-                    cm.flush()
                     if (cont.isActive) cont.resume(Unit)
                 }
             }
+        }
+    }
+
+    suspend fun clearWebViewSession() {
+        clearCookiesOnly()
+        withContext(Dispatchers.Main) {
+            CookieManager.getInstance().flush()
             WebStorage.getInstance().deleteAllData()
         }
     }
@@ -243,52 +226,35 @@ class CookieVault(private val context: Context) {
             val host = u.host ?: return url
             val port = if (u.port > 0) ":${u.port}" else ""
             "$scheme://$host$port"
-        } catch (e: Exception) {
-            url
-        }
+        } catch (e: Exception) { url }
     }
 
     fun extractHost(url: String): String {
         return try {
             URI(url).host ?: url.removePrefix("https://").removePrefix("http://").substringBefore("/")
-        } catch (e: Exception) {
-            url
-        }
+        } catch (e: Exception) { url }
     }
 
     private fun serializeStateJson(state: AppState): JSONObject {
         val root = JSONObject()
         root.put("activeAccountId", state.activeAccountId ?: JSONObject.NULL)
-
         val svcArr = JSONArray()
         for (s in state.services) {
             svcArr.put(JSONObject().apply {
-                put("id", s.id)
-                put("name", s.name)
-                put("url", s.url)
-                put("category", s.category.name)
-                put("badgeColorHex", s.badgeColorHex)
-                put("isCustom", s.isCustom)
+                put("id", s.id); put("name", s.name); put("url", s.url)
+                put("category", s.category.name); put("badgeColorHex", s.badgeColorHex); put("isCustom", s.isCustom)
             })
         }
         root.put("services", svcArr)
-
         val accArr = JSONArray()
         for (a in state.accounts) {
             accArr.put(JSONObject().apply {
-                put("id", a.id)
-                put("serviceId", a.serviceId)
-                put("label", a.label)
-                put("isFavorite", a.isFavorite)
-                put("visitedOrigins", JSONArray(a.visitedOrigins))
+                put("id", a.id); put("serviceId", a.serviceId); put("label", a.label)
+                put("isFavorite", a.isFavorite); put("visitedOrigins", JSONArray(a.visitedOrigins))
                 val cArr = JSONArray()
                 for (c in a.cookies) {
                     cArr.put(JSONObject().apply {
-                        put("url", c.url)
-                        put("domain", c.domain)
-                        put("name", c.name)
-                        put("value", c.value)
-                        put("path", c.path)
+                        put("url", c.url); put("domain", c.domain); put("name", c.name); put("value", c.value); put("path", c.path)
                     })
                 }
                 put("cookies", cArr)
@@ -300,26 +266,14 @@ class CookieVault(private val context: Context) {
 
     private fun parseStateJson(root: JSONObject): AppState {
         val activeId = if (root.isNull("activeAccountId")) null else root.optString("activeAccountId", "").ifBlank { null }
-
         val services = mutableListOf<ServiceDef>()
         val svcArr = root.optJSONArray("services") ?: JSONArray()
         for (i in 0 until svcArr.length()) {
             val o = svcArr.optJSONObject(i) ?: continue
             val cat = try { ServiceCategory.valueOf(o.optString("category", "AI")) } catch (_: Exception) { ServiceCategory.AI }
-            services.add(
-                ServiceDef(
-                    id = o.getString("id"),
-                    name = o.getString("name"),
-                    url = o.getString("url"),
-                    category = cat,
-                    badgeColorHex = o.optLong("badgeColorHex", 0xFF3B82F6),
-                    isCustom = o.optBoolean("isCustom", false)
-                )
-            )
+            services.add(ServiceDef(o.getString("id"), o.getString("name"), o.getString("url"), cat, o.optLong("badgeColorHex", 0xFF3B82F6), o.optBoolean("isCustom", false)))
         }
-        val finalServices = if (services.isEmpty()) DefaultCatalog.defaultServices else {
-            (services + DefaultCatalog.defaultServices).distinctBy { it.id }
-        }
+        val finalServices = if (services.isEmpty()) DefaultCatalog.defaultServices else (services + DefaultCatalog.defaultServices).distinctBy { it.id }
 
         val accounts = mutableListOf<AccountSlot>()
         val accArr = root.optJSONArray("accounts") ?: JSONArray()
@@ -328,31 +282,13 @@ class CookieVault(private val context: Context) {
             val origins = mutableListOf<String>()
             val oArr = o.optJSONArray("visitedOrigins") ?: JSONArray()
             for (j in 0 until oArr.length()) origins.add(oArr.optString(j))
-
             val cookies = mutableListOf<CookieEntry>()
             val cArr = o.optJSONArray("cookies") ?: JSONArray()
             for (j in 0 until cArr.length()) {
                 val co = cArr.optJSONObject(j) ?: continue
-                cookies.add(
-                    CookieEntry(
-                        url = co.optString("url"),
-                        domain = co.optString("domain"),
-                        name = co.optString("name"),
-                        value = co.optString("value"),
-                        path = co.optString("path", "/")
-                    )
-                )
+                cookies.add(CookieEntry(co.optString("url"), co.optString("domain"), co.optString("name"), co.optString("value"), co.optString("path", "/")))
             }
-            accounts.add(
-                AccountSlot(
-                    id = o.getString("id"),
-                    serviceId = o.getString("serviceId"),
-                    label = o.getString("label"),
-                    isFavorite = o.optBoolean("isFavorite", false),
-                    cookies = cookies,
-                    visitedOrigins = origins
-                )
-            )
+            accounts.add(AccountSlot(o.getString("id"), o.getString("serviceId"), o.getString("label"), o.optBoolean("isFavorite", false), cookies, origins))
         }
         return AppState(finalServices, accounts, activeId)
     }
