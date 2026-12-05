@@ -1,1 +1,321 @@
-✅ Blok 6 beres!cat
+package com.mrunited.onepisu
+
+import android.annotation.SuppressLint
+import android.app.Dialog
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import android.os.Message
+import android.view.ViewGroup
+import android.webkit.*
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import com.mrunited.onepisu.data.CookieVault
+import com.mrunited.onepisu.ui.theme.*
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+
+class BrowserActivity : ComponentActivity() {
+
+    companion object {
+        const val MOBILE_UA =
+            "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+        const val DESKTOP_UA =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    }
+
+    private lateinit var vault: CookieVault
+    private val uiScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+    private val visitedOrigins = LinkedHashSet<String>()
+
+    private var slotId: String = ""
+    private var slotName: String = ""
+    private var baseUrl: String = ""
+
+    private var mainWebView: WebView? = null
+    private var splitWebView: WebView? = null
+    private var filePathCallback: ValueCallback<Array<Uri>>? = null
+
+    private val fileChooserLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val callback = filePathCallback ?: return@registerForActivityResult
+        var results: Array<Uri>? = null
+        if (result.resultCode == RESULT_OK && result.data != null) {
+            val data = result.data!!
+            if (data.clipData != null) {
+                val count = data.clipData!!.itemCount
+                results = Array(count) { i -> data.clipData!!.getItemAt(i).uri }
+            } else if (data.data != null) {
+                results = arrayOf(data.data!!)
+            }
+        }
+        callback.onReceiveValue(results)
+        filePathCallback = null
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        vault = CookieVault(this)
+
+        slotId = intent.getStringExtra("slot_id") ?: ""
+        slotName = intent.getStringExtra("slot_name") ?: "Onepisu Browser"
+        baseUrl = intent.getStringExtra("service_url") ?: "https://www.google.com"
+        visitedOrigins.add(vault.normalizeOrigin(baseUrl))
+
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                val wv = mainWebView
+                if (wv != null && wv.canGoBack()) {
+                    wv.goBack()
+                } else {
+                    saveCookiesAndClose()
+                }
+            }
+        })
+
+        setContent {
+            OnepisuTheme {
+                var isDesktop by remember { mutableStateOf(false) }
+                var isSplit by remember { mutableStateOf(false) }
+                var progress by remember { mutableIntStateOf(0) }
+                var currentTitle by remember { mutableStateOf(slotName) }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(NavyBg)
+                        .statusBarsPadding()
+                        .navigationBarsPadding()
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(NavyCard)
+                            .padding(horizontal = 4.dp, vertical = 4.dp)
+                    ) {
+                        IconButton(onClick = { saveCookiesAndClose() }) {
+                            Icon(Icons.Default.ArrowBack, contentDescription = "Tutup", tint = GoldAccent)
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(slotName, color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(currentTitle, color = TextSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        IconButton(onClick = { isSplit = !isSplit }) {
+                            Icon(Icons.Default.ViewAgenda, contentDescription = "Split Google", tint = if (isSplit) GoldAccent else TextSecondary)
+                        }
+                        IconButton(onClick = {
+                            isDesktop = !isDesktop
+                            mainWebView?.let { wv ->
+                                wv.settings.userAgentString = if (isDesktop) DESKTOP_UA else MOBILE_UA
+                                wv.settings.useWideViewPort = true
+                                wv.settings.loadWithOverviewMode = isDesktop
+                                wv.reload()
+                            }
+                            Toast.makeText(this@BrowserActivity, if (isDesktop) "Mode Desktop aktif" else "Mode Mobile aktif", Toast.LENGTH_SHORT).show()
+                        }) {
+                            Icon(if (isDesktop) Icons.Default.Computer else Icons.Default.Smartphone, contentDescription = "Desktop Toggle", tint = if (isDesktop) GoldAccent else TextSecondary)
+                        }
+                        IconButton(onClick = { mainWebView?.reload() }) {
+                            Icon(Icons.Default.Refresh, contentDescription = "Reload", tint = GoldAccent)
+                        }
+                        IconButton(onClick = { mainWebView?.loadUrl(baseUrl) }) {
+                            Icon(Icons.Default.Home, contentDescription = "Home", tint = TextSecondary)
+                        }
+                    }
+
+                    if (progress in 1..99) {
+                        LinearProgressIndicator(
+                            progress = { progress / 100f },
+                            color = GoldAccent,
+                            trackColor = NavyBg,
+                            modifier = Modifier.fillMaxWidth().height(2.dp)
+                        )
+                    }
+
+                    Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        AndroidView(
+                            factory = { ctx ->
+                                WebView(ctx).also { wv ->
+                                    mainWebView = wv
+                                    setupWebView(wv, { progress = it }, { if (it.isNotBlank()) currentTitle = it })
+                                    wv.loadUrl(baseUrl)
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth().weight(if (isSplit) 0.55f else 1f)
+                        )
+
+                        if (isSplit) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth().background(NavyCardInner).padding(horizontal = 10.dp, vertical = 2.dp)
+                            ) {
+                                Text("Split Google (Berbagi Sesi Cookie)", color = GoldAccent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                IconButton(onClick = { isSplit = false }, modifier = Modifier.size(26.dp)) {
+                                    Icon(Icons.Default.Close, contentDescription = "Tutup Split", tint = TextSecondary, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                            AndroidView(
+                                factory = { ctx ->
+                                    WebView(ctx).also { wv ->
+                                        splitWebView = wv
+                                        setupWebView(wv, {}, {})
+                                        wv.loadUrl("https://www.google.com")
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth().weight(0.45f)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun setupWebView(webView: WebView, onProgress: (Int) -> Unit, onTitle: (String) -> Unit) {
+        val cm = CookieManager.getInstance()
+        cm.setAcceptCookie(true)
+        cm.setAcceptThirdPartyCookies(webView, true)
+
+        webView.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            databaseEnabled = true
+            allowFileAccess = true
+            allowContentAccess = true
+            useWideViewPort = true
+            loadWithOverviewMode = true
+            setSupportZoom(true)
+            builtInZoomControls = true
+            displayZoomControls = false
+            setSupportMultipleWindows(true)
+            javaScriptCanOpenWindowsAutomatically = true
+            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            userAgentString = MOBILE_UA
+        }
+
+        webView.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                val url = request?.url?.toString() ?: return false
+                if (url.startsWith("http://") || url.startsWith("https://")) {
+                    visitedOrigins.add(vault.normalizeOrigin(url))
+                    return false
+                }
+                return try {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                    true
+                } catch (_: Exception) {
+                    true
+                }
+            }
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                if (!url.isNullOrBlank() && (url.startsWith("http://") || url.startsWith("https://"))) {
+                    visitedOrigins.add(vault.normalizeOrigin(url))
+                }
+                CookieManager.getInstance().flush()
+            }
+        }
+
+        webView.webChromeClient = object : WebChromeClient() {
+            override fun onProgressChanged(view: WebView?, newProgress: Int) = onProgress(newProgress)
+
+            override fun onReceivedTitle(view: WebView?, title: String?) {
+                if (!title.isNullOrBlank()) onTitle(title)
+            }
+
+            override fun onShowFileChooser(
+                webView: WebView?,
+                filePathCallback: ValueCallback<Array<Uri>>?,
+                fileChooserParams: FileChooserParams?
+            ): Boolean {
+                this@BrowserActivity.filePathCallback?.onReceiveValue(null)
+                this@BrowserActivity.filePathCallback = filePathCallback
+                val intent = try {
+                    fileChooserParams?.createIntent() ?: Intent(Intent.ACTION_GET_CONTENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "*/*"
+                    }
+                } catch (_: Exception) {
+                    Intent(Intent.ACTION_GET_CONTENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "*/*"
+                        putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                    }
+                }
+                return try {
+                    fileChooserLauncher.launch(intent)
+                    true
+                } catch (_: Exception) {
+                    this@BrowserActivity.filePathCallback = null
+                    false
+                }
+            }
+
+            override fun onCreateWindow(view: WebView?, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message?): Boolean {
+                val popupDialog = Dialog(this@BrowserActivity, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+                val popupWebView = WebView(this@BrowserActivity)
+                setupWebView(popupWebView, {}, {})
+                popupWebView.webChromeClient = object : WebChromeClient() {
+                    override fun onCloseWindow(window: WebView?) {
+                        popupDialog.dismiss()
+                        popupWebView.destroy()
+                    }
+                }
+                popupDialog.setContentView(
+                    popupWebView,
+                    ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                )
+                popupDialog.setOnDismissListener { popupWebView.destroy() }
+                popupDialog.show()
+                val transport = resultMsg?.obj as? WebView.WebViewTransport
+                transport?.webView = popupWebView
+                resultMsg?.sendToTarget()
+                return true
+            }
+        }
+    }
+
+    private fun saveCookiesAndClose() {
+        uiScope.launch {
+            if (slotId.isNotBlank()) vault.snapshotActiveCookiesToAccount(slotId, visitedOrigins)
+            finish()
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        if (slotId.isNotBlank()) {
+            uiScope.launch { vault.snapshotActiveCookiesToAccount(slotId, visitedOrigins) }
+        }
+    }
+
+    override fun onDestroy() {
+        mainWebView?.destroy()
+        splitWebView?.destroy()
+        uiScope.cancel()
+        super.onDestroy()
+    }
+}
