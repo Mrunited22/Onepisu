@@ -3,10 +3,10 @@ package com.mrunited.onepisu
 import android.annotation.SuppressLint
 import android.app.Dialog
 import android.app.DownloadManager
-import android.os.Environment
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.os.Environment
 import android.os.Message
 import android.view.ViewGroup
 import android.webkit.*
@@ -18,6 +18,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -28,11 +29,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.mrunited.onepisu.data.CookieVault
 import com.mrunited.onepisu.ui.theme.*
 import kotlinx.coroutines.CoroutineScope
@@ -40,6 +46,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 class BrowserActivity : ComponentActivity() {
 
@@ -82,6 +89,7 @@ class BrowserActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         vault = CookieVault(this)
 
         slotId = intent.getStringExtra("slot_id") ?: ""
@@ -104,91 +112,145 @@ class BrowserActivity : ComponentActivity() {
             OnepisuTheme {
                 var isDesktop by remember { mutableStateOf(baseUrl.contains("whatsapp.com")) }
                 var isSplit by remember { mutableStateOf(false) }
+                var isFullscreen by remember { mutableStateOf(false) }
                 var progress by remember { mutableIntStateOf(0) }
                 var currentTitle by remember { mutableStateOf(slotName) }
+                var pillOffsetX by remember { mutableFloatStateOf(0f) }
+                var pillOffsetY by remember { mutableFloatStateOf(0f) }
 
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(NavyBg)
-                        .statusBarsPadding()
-                        .navigationBarsPadding()
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(NavyCard)
-                            .padding(horizontal = 4.dp, vertical = 4.dp)
-                    ) {
-                        IconButton(onClick = { saveCookiesAndClose() }) {
-                            Icon(Icons.Default.ArrowBack, contentDescription = "Tutup", tint = GoldAccent)
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(slotName, color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(currentTitle, color = TextSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        ToolbarChip("Split", isSplit) { isSplit = !isSplit }
-                        Spacer(Modifier.width(4.dp))
-                        ToolbarChip("PC", isDesktop) {
-                            isDesktop = !isDesktop
-                            mainWebView?.let { wv ->
-                                wv.settings.userAgentString = if (isDesktop) DESKTOP_UA else MOBILE_UA
-                                wv.settings.useWideViewPort = true
-                                wv.settings.loadWithOverviewMode = isDesktop
-                                wv.reload()
-                            }
-                            Toast.makeText(this@BrowserActivity, if (isDesktop) "Mode Desktop" else "Mode Mobile", Toast.LENGTH_SHORT).show()
-                        }
-                        IconButton(onClick = { mainWebView?.reload() }) {
-                            Icon(Icons.Default.Refresh, contentDescription = "Reload", tint = GoldAccent)
-                        }
-                        IconButton(onClick = { mainWebView?.loadUrl(baseUrl) }) {
-                            Icon(Icons.Default.Home, contentDescription = "Home", tint = TextSecondary)
-                        }
+                LaunchedEffect(isFullscreen) {
+                    val controller = WindowCompat.getInsetsController(window, window.decorView)
+                    controller.systemBarsBehavior =
+                        WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    if (isFullscreen) {
+                        controller.hide(WindowInsetsCompat.Type.systemBars())
+                    } else {
+                        controller.show(WindowInsetsCompat.Type.systemBars())
                     }
+                }
 
-                    if (progress in 1..99) {
-                        LinearProgressIndicator(
-                            progress = { progress / 100f },
-                            color = GoldAccent,
-                            trackColor = NavyBg,
-                            modifier = Modifier.fillMaxWidth().height(2.dp)
-                        )
-                    }
+                val rootMod = if (isFullscreen) {
+                    Modifier.fillMaxSize().background(NavyBg).imePadding()
+                } else {
+                    Modifier.fillMaxSize().background(NavyBg).statusBarsPadding().navigationBarsPadding().imePadding()
+                }
 
-                    Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                        AndroidView(
-                            factory = { ctx ->
-                                WebView(ctx).apply { layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT) }.also { wv ->
-                                    mainWebView = wv
-                                    setupWebView(wv, { progress = it }, { if (it.isNotBlank()) currentTitle = it })
-                                    wv.loadUrl(baseUrl)
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth().weight(if (isSplit) 0.55f else 1f)
-                        )
-
-                        if (isSplit) {
+                Box(modifier = rootMod) {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        if (!isFullscreen) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.fillMaxWidth().background(NavyCardInner).padding(horizontal = 10.dp, vertical = 2.dp)
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(NavyCard)
+                                    .padding(horizontal = 4.dp, vertical = 4.dp)
                             ) {
-                                Text("Split Google (Berbagi Sesi Cookie)", color = GoldAccent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                                IconButton(onClick = { isSplit = false }, modifier = Modifier.size(26.dp)) {
-                                    Icon(Icons.Default.Close, contentDescription = "Tutup Split", tint = TextSecondary, modifier = Modifier.size(16.dp))
+                                IconButton(onClick = { saveCookiesAndClose() }) {
+                                    Icon(Icons.Default.ArrowBack, contentDescription = "Tutup", tint = GoldAccent)
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(slotName, color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(currentTitle, color = TextSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                ToolbarChip("Full", false) { isFullscreen = true }
+                                Spacer(Modifier.width(4.dp))
+                                ToolbarChip("Split", isSplit) { isSplit = !isSplit }
+                                Spacer(Modifier.width(4.dp))
+                                ToolbarChip("PC", isDesktop) {
+                                    isDesktop = !isDesktop
+                                    mainWebView?.let { wv ->
+                                        wv.settings.userAgentString = if (isDesktop) DESKTOP_UA else MOBILE_UA
+                                        wv.settings.useWideViewPort = true
+                                        wv.settings.loadWithOverviewMode = isDesktop
+                                        wv.reload()
+                                    }
+                                    Toast.makeText(this@BrowserActivity, if (isDesktop) "Mode Desktop" else "Mode Mobile", Toast.LENGTH_SHORT).show()
+                                }
+                                IconButton(onClick = { mainWebView?.reload() }) {
+                                    Icon(Icons.Default.Refresh, contentDescription = "Reload", tint = GoldAccent)
+                                }
+                                IconButton(onClick = { mainWebView?.loadUrl(baseUrl) }) {
+                                    Icon(Icons.Default.Home, contentDescription = "Home", tint = TextSecondary)
                                 }
                             }
+                        }
+
+                        if (progress in 1..99) {
+                            LinearProgressIndicator(
+                                progress = { progress / 100f },
+                                color = GoldAccent,
+                                trackColor = NavyBg,
+                                modifier = Modifier.fillMaxWidth().height(2.dp)
+                            )
+                        }
+
+                        Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
                             AndroidView(
                                 factory = { ctx ->
-                                    WebView(ctx).apply { layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT) }.also { wv ->
-                                        splitWebView = wv
-                                        setupWebView(wv, {}, {})
-                                        wv.loadUrl("https://www.google.com")
+                                    WebView(ctx).apply {
+                                        layoutParams = ViewGroup.LayoutParams(
+                                            ViewGroup.LayoutParams.MATCH_PARENT,
+                                            ViewGroup.LayoutParams.MATCH_PARENT
+                                        )
+                                    }.also { wv ->
+                                        mainWebView = wv
+                                        setupWebView(wv, { progress = it }, { if (it.isNotBlank()) currentTitle = it })
+                                        wv.loadUrl(baseUrl)
                                     }
                                 },
-                                modifier = Modifier.fillMaxWidth().weight(0.45f)
+                                modifier = Modifier.fillMaxWidth().weight(if (isSplit) 0.55f else 1f)
                             )
+
+                            if (isSplit) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.fillMaxWidth().background(NavyCardInner).padding(horizontal = 10.dp, vertical = 2.dp)
+                                ) {
+                                    Text("Split Google (Berbagi Sesi Cookie)", color = GoldAccent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                    IconButton(onClick = { isSplit = false }, modifier = Modifier.size(26.dp)) {
+                                        Icon(Icons.Default.Close, contentDescription = "Tutup Split", tint = TextSecondary, modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                                AndroidView(
+                                    factory = { ctx ->
+                                        WebView(ctx).apply {
+                                            layoutParams = ViewGroup.LayoutParams(
+                                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                                ViewGroup.LayoutParams.MATCH_PARENT
+                                            )
+                                        }.also { wv ->
+                                            splitWebView = wv
+                                            setupWebView(wv, {}, {})
+                                            wv.loadUrl("https://www.google.com")
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth().weight(0.45f)
+                                )
+                            }
+                        }
+                    }
+
+                    // Tombol mini melayang (bisa digeser) saat mode Fullscreen aktif
+                    if (isFullscreen) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = 36.dp, end = 12.dp)
+                                .offset { IntOffset(pillOffsetX.roundToInt(), pillOffsetY.roundToInt()) }
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(Color(0xCC0F172A))
+                                .border(1.dp, GoldAccent.copy(alpha = 0.75f), RoundedCornerShape(20.dp))
+                                .pointerInput(Unit) {
+                                    detectDragGestures { change, dragAmount ->
+                                        change.consume()
+                                        pillOffsetX += dragAmount.x
+                                        pillOffsetY += dragAmount.y
+                                    }
+                                }
+                                .clickable { isFullscreen = false }
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Text("Menu ▾", color = GoldAccent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -204,7 +266,7 @@ class BrowserActivity : ComponentActivity() {
                 .background(if (active) GoldAccent else NavyCardInner)
                 .border(1.dp, if (active) GoldAccent else NavyBorder, RoundedCornerShape(8.dp))
                 .clickable { onClick() }
-                .padding(horizontal = 8.dp, vertical = 5.dp)
+                .padding(horizontal = 7.dp, vertical = 5.dp)
         ) {
             Text(label, color = if (active) Color(0xFF0F172A) else TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
         }
@@ -234,7 +296,7 @@ class BrowserActivity : ComponentActivity() {
             userAgentString = if (baseUrl.contains("whatsapp.com")) DESKTOP_UA else MOBILE_UA
         }
 
-                webView.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
+        webView.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
             try {
                 val dm = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
                 val req = DownloadManager.Request(Uri.parse(url)).apply {
