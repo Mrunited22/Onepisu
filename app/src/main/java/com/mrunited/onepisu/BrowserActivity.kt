@@ -2,6 +2,8 @@ package com.mrunited.onepisu
 
 import android.annotation.SuppressLint
 import android.app.Dialog
+import android.app.DownloadManager
+import android.os.Environment
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -100,7 +102,7 @@ class BrowserActivity : ComponentActivity() {
 
         setContent {
             OnepisuTheme {
-                var isDesktop by remember { mutableStateOf(false) }
+                var isDesktop by remember { mutableStateOf(baseUrl.contains("whatsapp.com")) }
                 var isSplit by remember { mutableStateOf(false) }
                 var progress by remember { mutableIntStateOf(0) }
                 var currentTitle by remember { mutableStateOf(slotName) }
@@ -229,7 +231,28 @@ class BrowserActivity : ComponentActivity() {
             setSupportMultipleWindows(true)
             javaScriptCanOpenWindowsAutomatically = true
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-            userAgentString = MOBILE_UA
+            userAgentString = if (baseUrl.contains("whatsapp.com")) DESKTOP_UA else MOBILE_UA
+        }
+
+                webView.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
+            try {
+                val dm = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
+                val req = DownloadManager.Request(Uri.parse(url)).apply {
+                    setMimeType(mimeType)
+                    val cookies = CookieManager.getInstance().getCookie(url)
+                    if (!cookies.isNullOrBlank()) addRequestHeader("Cookie", cookies)
+                    addRequestHeader("User-Agent", userAgent)
+                    val fileName = URLUtil.guessFileName(url, contentDisposition, mimeType)
+                    setTitle(fileName)
+                    setDescription("Mengunduh lewat Onepisu...")
+                    setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                    setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
+                }
+                dm.enqueue(req)
+                Toast.makeText(this@BrowserActivity, "Mengunduh ke folder Download...", Toast.LENGTH_SHORT).show()
+            } catch (_: Exception) {
+                try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } catch (_: Exception) {}
+            }
         }
 
         webView.webViewClient = object : WebViewClient() {

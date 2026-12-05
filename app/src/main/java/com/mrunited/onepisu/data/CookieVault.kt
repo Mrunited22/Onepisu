@@ -210,9 +210,14 @@ class CookieVault(private val context: Context) {
             cm.setAcceptCookie(true)
             for (c in cookies) {
                 val cleanHost = c.domain.trimStart('.').ifBlank { extractHost(c.url) }
-                val targetUrl = "https://$cleanHost"
-                val domainAttr = if (c.domain.startsWith(".")) "; Domain=${c.domain}" else ""
-                val cookieStr = "${c.name}=${c.value}; Path=${c.path.ifBlank { "/" }}$domainAttr"
+                val scheme = if (c.url.startsWith("http://")) "http" else "https"
+                val targetUrl = "$scheme://$cleanHost"
+                val isHost = c.name.startsWith("__Host-")
+                val isSecure = isHost || c.name.startsWith("__Secure-")
+                val domainAttr = if (!isHost && c.domain.startsWith(".")) "; Domain=${c.domain}" else ""
+                val secureAttr = if (isSecure) "; Secure" else ""
+                val pathAttr = if (isHost) "/" else c.path.ifBlank { "/" }
+                val cookieStr = "${c.name}=${c.value}; Path=$pathAttr$domainAttr$secureAttr"
                 cm.setCookie(targetUrl, cookieStr)
             }
             cm.flush()

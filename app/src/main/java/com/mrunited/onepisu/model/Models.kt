@@ -54,6 +54,7 @@ object DefaultCatalog {
         ServiceDef("tiktok", "TikTok", "https://www.tiktok.com", ServiceCategory.SOCIAL, 0xFF334155),
         ServiceDef("youtube", "YouTube", "https://m.youtube.com", ServiceCategory.SOCIAL, 0xFFFF0000),
         ServiceDef("x", "X", "https://x.com", ServiceCategory.SOCIAL, 0xFF475569),
+        ServiceDef("github", "GitHub", "https://github.com", ServiceCategory.SOCIAL, 0xFF24292E),
         ServiceDef("threads", "Threads", "https://www.threads.net", ServiceCategory.SOCIAL, 0xFF3F3F46)
     )
 
