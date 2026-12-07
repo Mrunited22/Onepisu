@@ -4,7 +4,11 @@ import android.annotation.SuppressLint
 import android.app.Dialog
 import android.app.DownloadManager
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.Uri
+import java.io.ByteArrayInputStream
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
@@ -81,6 +85,9 @@ class BrowserActivity : ComponentActivity() {
     private var activeShieldJs: String = ""
     private var activeAcceptLang: String = "en-US,en;q=0.9"
     private var isBlockedState: Boolean = false
+    private var requireSystemVpnLock: Boolean = false
+    private var vpnDropCallback: ConnectivityManager.NetworkCallback? = null
+    private var onBlockCallback: ((String) -> Unit)? = null
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
 
     private val fileChooserLauncher = registerForActivityResult(
@@ -145,6 +152,12 @@ class BrowserActivity : ComponentActivity() {
                 var isCheckingGate by remember { mutableStateOf(antiIdEnabled) }
                 var blockReason by remember { mutableStateOf<String?>(null) }
                 var activeCountryLabel by remember { mutableStateOf("") }
+                onBlockCallback = { reason ->
+                    isBlockedState = true
+                    blockReason = reason
+                    mainWebView?.stopLoading()
+                    mainWebView?.loadUrl("about:blank")
+                }
 
                 fun buildShieldScript(countryCode: String): String {
                     val (tz, offset, lang) = NetworkTunnel.timezoneForCountry(countryCode)
@@ -190,6 +203,7 @@ class BrowserActivity : ComponentActivity() {
                         return
                     }
                     isCheckingGate = true
+                    requireSystemVpnLock = false
                     blockReason = null
                     uiScope.launch {
                         NetworkTunnel.applyToWebView(this@BrowserActivity) {
@@ -209,10 +223,15 @@ class BrowserActivity : ComponentActivity() {
                                 } else {
                                     isBlockedState = false
                                     blockReason = null
+                                    if (NetworkTunnel.load(this@BrowserActivity).mode == TunnelMode.DIRECT && isSystemVpnActive()) {
+                                        requireSystemVpnLock = true
+                                        registerVpnWatchdog()
+                                    }
                                     activeCountryLabel = "${st.flag} ${st.countryCode}"
                                     activeShieldJs = buildShieldScript(st.countryCode)
                                     if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-                                        docScriptHandler?.remove()
+                                        vpnDropCallback?.let { try { (getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager).unregisterNetworkCallback(it) } catch (_: Exception) {} }
+        docScriptHandler?.remove()
                                         docScriptHandler = WebViewCompat.addDocumentStartJavaScript(wv, activeShieldJs, setOf("*"))
                                     }
                                     val headers = mapOf("Accept-Language" to activeAcceptLang)
@@ -485,6 +504,13 @@ class BrowserActivity : ComponentActivity() {
         }
 
         webView.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                if (isBlockedState || (requireSystemVpnLock && !isSystemVpnActive())) {
+                    if (!isBlockedState) triggerVpnDropBlock()
+                    return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                }
+                return super.shouldInterceptRequest(view, request)
+            }
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                 if (isBlockedState) return true
                 val url = request?.url?.toString() ?: return false
@@ -584,6 +610,45 @@ class BrowserActivity : ComponentActivity() {
         }
     }
 
+    private fun isSystemVpnActive(): Boolean {
+        return try {
+            val cm = getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager
+            val caps = cm.getNetworkCapabilities(cm.activeNetwork)
+            caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun triggerVpnDropBlock() {
+        runOnUiThread {
+            if (!isBlockedState) {
+                onBlockCallback?.invoke("VPN terputus mendadak!\nKoneksi Muse AI langsung diputus seketika (0 detik) agar IP Indonesia tidak bocor.")
+            }
+        }
+    }
+
+    private fun registerVpnWatchdog() {
+        try {
+            val cm = getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager
+            vpnDropCallback?.let { try { cm.unregisterNetworkCallback(it) } catch (_: Exception) {} }
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                    if (requireSystemVpnLock && !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                        triggerVpnDropBlock()
+                    }
+                }
+                override fun onLost(network: Network) {
+                    if (requireSystemVpnLock && !isSystemVpnActive()) {
+                        triggerVpnDropBlock()
+                    }
+                }
+            }
+            vpnDropCallback = cb
+            cm.registerDefaultNetworkCallback(cb)
+        } catch (_: Exception) {}
+    }
+
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus && currentFullscreen) applySystemBars(true)
@@ -635,6 +700,7 @@ class BrowserActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        vpnDropCallback?.let { try { (getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager).unregisterNetworkCallback(it) } catch (_: Exception) {} }
         docScriptHandler?.remove()
         mainWebView?.destroy()
         splitWebView?.destroy()
