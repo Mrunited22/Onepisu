@@ -32,7 +32,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.mrunited.onepisu.data.CookieVault
+import com.mrunited.onepisu.data.*
 import com.mrunited.onepisu.model.*
 import com.mrunited.onepisu.ui.*
 import com.mrunited.onepisu.ui.theme.*
@@ -62,13 +62,29 @@ fun OnepisuDashboard(vault: CookieVault) {
     var selectedTab by remember { mutableIntStateOf(0) }
     val expandedServices = remember { mutableStateMapOf<String, Boolean>() }
 
+    var netSettings by remember { mutableStateOf(NetworkTunnel.load(context)) }
+    var ipStatus by remember { mutableStateOf(IpStatus(loading = true)) }
+    val sshRunning by SshTunnel.isRunning
+
     var showMenuDialog by remember { mutableStateOf(false) }
+    var showNetworkDialog by remember { mutableStateOf(false) }
     var showAboutDialog by remember { mutableStateOf(false) }
     var showAddServiceDialog by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<AccountSlot?>(null) }
     var importCookieTarget by remember { mutableStateOf<AccountSlot?>(null) }
     var menuTargetAccount by remember { mutableStateOf<AccountSlot?>(null) }
     var isSwitching by remember { mutableStateOf(false) }
+
+    fun refreshIp() {
+        ipStatus = ipStatus.copy(loading = true, error = null)
+        scope.launch {
+            ipStatus = NetworkTunnel.fetchCurrentIp(context)
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        refreshIp()
+    }
 
     val exportSyncLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
@@ -108,6 +124,18 @@ fun OnepisuDashboard(vault: CookieVault) {
         val svc = appState.services.find { it.id == account.serviceId } ?: return
         isSwitching = true
         scope.launch {
+            if (netSettings.mode == TunnelMode.SSH && !SshTunnel.isRunning.value && netSettings.sshHost.isNotBlank()) {
+                val (ok, msg) = SshTunnel.connect(netSettings)
+                if (!ok) {
+                    Toast.makeText(context, "SSH Gagal: $msg", Toast.LENGTH_LONG).show()
+                    if (netSettings.strictLock) {
+                        isSwitching = false
+                        return@launch
+                    }
+                } else {
+                    refreshIp()
+                }
+            }
             vault.prepareWebViewForAccount(account.id, emptyList())
             appState = vault.loadState()
             isSwitching = false
@@ -150,14 +178,59 @@ fun OnepisuDashboard(vault: CookieVault) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 Image(painter = painterResource(id = R.drawable.ic_hat_fg), contentDescription = "Onepisu Logo", modifier = Modifier.size(54.dp))
                 Spacer(Modifier.width(10.dp))
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text("Onepisu", color = TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold)
                     Text("Semua AI, Sosmed & Mail • Satu Aplikasi", color = GoldAccent, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                    Text("v1.1.0 • ${appState.accounts.size} slot akun tersimpan", color = TextSecondary, fontSize = 11.sp)
+                    Text("v1.2.0 • ${appState.accounts.size} slot akun tersimpan", color = TextSecondary, fontSize = 11.sp)
                 }
             }
 
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(8.dp))
+
+            // Live IP & Country Indicator Pill
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(NavyCard)
+                    .border(
+                        1.dp,
+                        if (netSettings.mode != TunnelMode.DIRECT && (netSettings.mode == TunnelMode.PROXY || sshRunning)) Color(0xFF4ADE80) else NavyBorder,
+                        RoundedCornerShape(12.dp)
+                    )
+                    .clickable { showNetworkDialog = true }
+                    .padding(horizontal = 10.dp, vertical = 7.dp)
+            ) {
+                val modeTag = when (netSettings.mode) {
+                    TunnelMode.DIRECT -> "Direct"
+                    TunnelMode.SSH -> if (sshRunning) "SSH ON" else "SSH OFF"
+                    TunnelMode.PROXY -> "Proxy"
+                }
+                val ipLine = when {
+                    ipStatus.loading -> "Mengecek IP & negara..."
+                    ipStatus.error != null -> "${ipStatus.error} ($modeTag)"
+                    ipStatus.ip.isNotBlank() -> "${ipStatus.flag} ${ipStatus.country} • ${ipStatus.ip} ($modeTag)"
+                    else -> "Tap untuk atur SSH / Proxy ($modeTag)"
+                }
+                Text(
+                    text = ipLine,
+                    color = if (netSettings.mode != TunnelMode.DIRECT && sshRunning) Color(0xFF4ADE80) else TextPrimary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Icon(
+                    imageVector = Icons.Default.Refresh,
+                    contentDescription = "Refresh IP",
+                    tint = GoldAccent,
+                    modifier = Modifier.size(18.dp).clickable { refreshIp() }
+                )
+            }
+
+            Spacer(Modifier.height(10.dp))
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -189,7 +262,8 @@ fun OnepisuDashboard(vault: CookieVault) {
                 )
                 IconButton(onClick = {
                     appState = vault.loadState()
-                    Toast.makeText(context, "Data dimuat ulang", Toast.LENGTH_SHORT).show()
+                    refreshIp()
+                    Toast.makeText(context, "Data & IP dimuat ulang", Toast.LENGTH_SHORT).show()
                 }) {
                     Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = GoldAccent)
                 }
@@ -463,7 +537,7 @@ fun OnepisuDashboard(vault: CookieVault) {
 
     if (showAddServiceDialog) {
         var name by remember { mutableStateOf("") }
-        var url by remember { mutableStateOf("http://127.0.0.1:18610") }
+        var url by remember { mutableStateOf("https://") }
         var cat by remember { mutableStateOf(ServiceCategory.AI) }
         AlertDialog(
             onDismissRequest = { showAddServiceDialog = false },
@@ -483,7 +557,7 @@ fun OnepisuDashboard(vault: CookieVault) {
                 TextButton(onClick = {
                     val cleanName = name.trim()
                     val cleanUrl = url.trim().let { if (!it.startsWith("http://") && !it.startsWith("https://")) "https://$it" else it }
-                    if (cleanName.isNotEmpty()) {
+                    if (cleanName.isNotEmpty() && cleanUrl.length > 8) {
                         val svc = ServiceDef("custom_${UUID.randomUUID().toString().take(8)}", cleanName, cleanUrl, cat, 0xFFF59E0B, true)
                         val slot = AccountSlot(serviceId = svc.id, label = "1 $cleanName", visitedOrigins = listOf(cleanUrl))
                         updateAndSave(appState.copy(services = appState.services + svc, accounts = appState.accounts + slot))
@@ -502,10 +576,15 @@ fun OnepisuDashboard(vault: CookieVault) {
             title = { Text("Menu Onepisu", color = TextPrimary, fontWeight = FontWeight.Bold) },
             text = {
                 Column {
+                    TextButton(onClick = { showMenuDialog = false; showNetworkDialog = true }) {
+                        Icon(Icons.Default.Lock, contentDescription = null, tint = GoldAccent)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Jaringan: SSH Gratis & Proxy", color = TextPrimary)
+                    }
                     TextButton(onClick = { showMenuDialog = false; showAddServiceDialog = true }) {
                         Icon(Icons.Default.Add, contentDescription = null, tint = GoldAccent)
                         Spacer(Modifier.width(8.dp))
-                        Text("Tambah Layanan / Server Termux", color = TextPrimary)
+                        Text("Tambah Layanan / URL Custom", color = TextPrimary)
                     }
                     TextButton(onClick = { showMenuDialog = false; exportSyncLauncher.launch("onepisu_sync.json") }) {
                         Icon(Icons.Default.Share, contentDescription = null, tint = GoldAccent)
@@ -525,6 +604,41 @@ fun OnepisuDashboard(vault: CookieVault) {
                 }
             },
             confirmButton = { TextButton(onClick = { showMenuDialog = false }) { Text("TUTUP", color = GoldAccent) } }
+        )
+    }
+
+    if (showNetworkDialog) {
+        NetworkTunnelDialog(
+            initial = netSettings,
+            ipStatus = ipStatus,
+            onDismiss = { showNetworkDialog = false },
+            onSave = { next ->
+                NetworkTunnel.save(context, next)
+                netSettings = next
+                if (next.mode != TunnelMode.SSH && SshTunnel.isRunning.value) {
+                    SshTunnel.disconnect()
+                }
+                showNetworkDialog = false
+                refreshIp()
+            },
+            onConnectSsh = { next ->
+                NetworkTunnel.save(context, next)
+                netSettings = next
+                scope.launch {
+                    val (ok, msg) = SshTunnel.connect(next)
+                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    if (ok) refreshIp()
+                }
+            },
+            onDisconnectSsh = {
+                SshTunnel.disconnect()
+                refreshIp()
+            },
+            onRefreshIp = { next ->
+                NetworkTunnel.save(context, next)
+                netSettings = next
+                refreshIp()
+            }
         )
     }
 

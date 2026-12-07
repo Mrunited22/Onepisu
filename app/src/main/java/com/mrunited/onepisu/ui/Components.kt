@@ -4,12 +4,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -19,6 +21,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.mrunited.onepisu.data.IpStatus
+import com.mrunited.onepisu.data.NetSettings
+import com.mrunited.onepisu.data.SshTunnel
+import com.mrunited.onepisu.data.TunnelMode
 import com.mrunited.onepisu.model.AccountSlot
 import com.mrunited.onepisu.model.ServiceDef
 import com.mrunited.onepisu.ui.theme.*
@@ -175,18 +181,248 @@ fun AccountCard(
 }
 
 @Composable
+fun NetworkTunnelDialog(
+    initial: NetSettings,
+    ipStatus: IpStatus,
+    onDismiss: () -> Unit,
+    onSave: (NetSettings) -> Unit,
+    onConnectSsh: (NetSettings) -> Unit,
+    onDisconnectSsh: () -> Unit,
+    onRefreshIp: (NetSettings) -> Unit
+) {
+    var mode by remember { mutableStateOf(initial.mode) }
+    var proxyType by remember { mutableStateOf(initial.proxyType) }
+    var proxyHost by remember { mutableStateOf(initial.proxyHost) }
+    var proxyPort by remember { mutableStateOf(initial.proxyPort.toString()) }
+    var proxyUser by remember { mutableStateOf(initial.proxyUser) }
+    var proxyPass by remember { mutableStateOf(initial.proxyPass) }
+    var sshHost by remember { mutableStateOf(initial.sshHost) }
+    var sshPort by remember { mutableStateOf(initial.sshPort.toString()) }
+    var sshUser by remember { mutableStateOf(initial.sshUser) }
+    var sshPass by remember { mutableStateOf(initial.sshPass) }
+    var strictLock by remember { mutableStateOf(initial.strictLock) }
+
+    val sshRunning by SshTunnel.isRunning
+    val sshConnecting by SshTunnel.isConnecting
+    val sshStatus by SshTunnel.statusText
+
+    fun current() = NetSettings(
+        mode = mode,
+        proxyType = proxyType,
+        proxyHost = proxyHost.trim(),
+        proxyPort = proxyPort.toIntOrNull() ?: 1080,
+        proxyUser = proxyUser.trim(),
+        proxyPass = proxyPass,
+        sshHost = sshHost.trim(),
+        sshPort = sshPort.toIntOrNull() ?: 22,
+        sshUser = sshUser.trim(),
+        sshPass = sshPass,
+        strictLock = strictLock
+    )
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = NavyCard,
+        title = { Text("Jaringan: SSH & Proxy", color = TextPrimary, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.verticalScroll(rememberScrollState())
+            ) {
+                // Live IP Box
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(NavyCardInner)
+                        .border(1.dp, NavyBorder, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                ) {
+                    val info = when {
+                        ipStatus.loading -> "Mengecek IP & negara..."
+                        ipStatus.error != null -> ipStatus.error
+                        ipStatus.ip.isNotBlank() -> "${ipStatus.flag} ${ipStatus.country} • ${ipStatus.ip}"
+                        else -> "Belum dicek"
+                    }
+                    Text(info, color = GoldAccent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                    IconButton(onClick = { onRefreshIp(current()) }, modifier = Modifier.size(28.dp)) {
+                        Icon(Icons.Default.Refresh, contentDescription = "Cek IP", tint = GoldAccent, modifier = Modifier.size(18.dp))
+                    }
+                }
+
+                // Mode Selector
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    TunnelMode.entries.forEach { m ->
+                        val selected = mode == m
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (selected) GoldAccent else NavyCardInner)
+                                .border(1.dp, if (selected) GoldAccent else NavyBorder, RoundedCornerShape(10.dp))
+                                .clickable { mode = m }
+                                .padding(vertical = 8.dp)
+                        ) {
+                            Text(
+                                text = m.label,
+                                color = if (selected) Color(0xFF0F172A) else TextSecondary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+
+                if (mode == TunnelMode.DIRECT) {
+                    Text(
+                        "Menggunakan koneksi normal HP atau VPN sistem yang sedang aktif.",
+                        color = TextSecondary,
+                        fontSize = 12.sp
+                    )
+                } else if (mode == TunnelMode.SSH) {
+                    Text(
+                        "Isi akun SSH (Port 22 / Dropbear 143) dari situs SSH gratis 3/7 hari:",
+                        color = TextSecondary,
+                        fontSize = 11.sp
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = sshHost,
+                            onValueChange = { sshHost = it },
+                            label = { Text("Host / IP") },
+                            singleLine = true,
+                            modifier = Modifier.weight(2f)
+                        )
+                        OutlinedTextField(
+                            value = sshPort,
+                            onValueChange = { sshPort = it.filter { ch -> ch.isDigit() } },
+                            label = { Text("Port") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = sshUser,
+                            onValueChange = { sshUser = it },
+                            label = { Text("Username") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = sshPass,
+                            onValueChange = { sshPass = it },
+                            label = { Text("Password") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Text(
+                        "Status SSH: $sshStatus",
+                        color = if (sshRunning) Color(0xFF4ADE80) else TextSecondary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Button(
+                        onClick = {
+                            if (sshRunning) onDisconnectSsh() else onConnectSsh(current())
+                        },
+                        enabled = !sshConnecting,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (sshRunning) Color(0xFFDC2626) else GoldAccent,
+                            contentColor = if (sshRunning) Color.White else Color(0xFF0F172A)
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = when {
+                                sshConnecting -> "MENGHUBUNGKAN..."
+                                sshRunning -> "PUTUSKAN SSH"
+                                else -> "CONNECT SSH"
+                            },
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                } else {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        FilterChip(selected = proxyType == "SOCKS5", onClick = { proxyType = "SOCKS5" }, label = { Text("SOCKS5") })
+                        FilterChip(selected = proxyType == "HTTP", onClick = { proxyType = "HTTP" }, label = { Text("HTTP") })
+                        TextButton(onClick = { proxyHost = "127.0.0.1"; proxyPort = "1080"; proxyType = "SOCKS5" }) {
+                            Text("Termux", color = GoldAccent, fontSize = 12.sp)
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = proxyHost,
+                            onValueChange = { proxyHost = it },
+                            label = { Text("Host / IP") },
+                            singleLine = true,
+                            modifier = Modifier.weight(2f)
+                        )
+                        OutlinedTextField(
+                            value = proxyPort,
+                            onValueChange = { proxyPort = it.filter { ch -> ch.isDigit() } },
+                            label = { Text("Port") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    if (proxyType == "HTTP") {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = proxyUser,
+                                onValueChange = { proxyUser = it },
+                                label = { Text("User") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedTextField(
+                                value = proxyPass,
+                                onValueChange = { proxyPass = it },
+                                label = { Text("Pass") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+
+                if (mode != TunnelMode.DIRECT) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Kunci Ketat (Anti Bocor IP)", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Blokir koneksi jika SSH/Proxy putus", color = TextSecondary, fontSize = 10.sp)
+                        }
+                        Switch(checked = strictLock, onCheckedChange = { strictLock = it })
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onSave(current()) }) { Text("SIMPAN", color = GoldAccent) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("TUTUP", color = TextSecondary) }
+        }
+    )
+}
+
+@Composable
 fun AboutOnepisuDialog(onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = NavyCard,
-        title = { Text("Onepisu v1.1.0", color = TextPrimary, fontWeight = FontWeight.Bold) },
+        title = { Text("Onepisu v1.2.0", color = TextPrimary, fontWeight = FontWeight.Bold) },
         text = {
             Text(
                 text = "Semua AI, Sosmed & Gmail dalam satu aplikasi tanpa server.\n\n" +
-                    "• Multi-Akun (Cookie-Swap): Klik + untuk membuat hingga 100 slot per layanan. Ganti akun kini instan karena cache web tidak dihapus.\n\n" +
-                    "• Split Screen (55% / 45%): Di dalam browser, tekan tombol Split untuk membuka Google di bagian bawah sambil berbagi sesi login.\n\n" +
-                    "• Tips Gmail & AI: User-Agent sudah disamarkan sebagai Chrome. Jika login Google ditolak, login lewat browser biasa lalu pakai fitur Import Cookie di menu titik tiga.\n\n" +
-                    "• Sync Offline: Gunakan Export/Import Sync JSON di tab Akun untuk memindahkan seluruh profil dan cookie ke HP lain.",
+                    "• Multi-Akun (Cookie-Swap): Klik + untuk membuat hingga 100 slot per layanan.\n\n" +
+                    "• Indikator IP & Built-in SSH: Lihat negara & IP aktif langsung di header, atau tempel akun SSH gratis 3/7 hari (Port 22) di menu Jaringan.\n\n" +
+                    "• Fullscreen & Split Screen: Di dalam browser, tekan tombol Full untuk layar penuh 100% atau Split untuk Google 55%/45%.\n\n" +
+                    "• Sync Offline: Gunakan Export/Import Sync JSON di tab Akun untuk backup ke HP lain.",
                 color = TextSecondary,
                 fontSize = 13.sp,
                 lineHeight = 19.sp

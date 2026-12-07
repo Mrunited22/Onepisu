@@ -40,6 +40,8 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.mrunited.onepisu.data.CookieVault
+import com.mrunited.onepisu.data.NetworkTunnel
+import com.mrunited.onepisu.data.TunnelMode
 import com.mrunited.onepisu.ui.theme.*
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -195,7 +197,7 @@ class BrowserActivity : ComponentActivity() {
                                     }.also { wv ->
                                         mainWebView = wv
                                         setupWebView(wv, { progress = it }, { if (it.isNotBlank()) currentTitle = it })
-                                        wv.loadUrl(baseUrl)
+                                        NetworkTunnel.applyToWebView(ctx) { wv.loadUrl(baseUrl) }
                                     }
                                 },
                                 modifier = Modifier.fillMaxWidth().weight(if (isSplit) 0.55f else 1f)
@@ -329,6 +331,15 @@ class BrowserActivity : ComponentActivity() {
                     true
                 } catch (_: Exception) {
                     true
+                }
+            }
+
+            override fun onReceivedHttpAuthRequest(view: WebView?, handler: HttpAuthHandler?, host: String?, realm: String?) {
+                val p = NetworkTunnel.load(this@BrowserActivity)
+                if (p.mode == TunnelMode.PROXY && p.proxyUser.isNotBlank()) {
+                    handler?.proceed(p.proxyUser, p.proxyPass)
+                } else {
+                    super.onReceivedHttpAuthRequest(view, handler, host, realm)
                 }
             }
 
