@@ -42,7 +42,8 @@ data class NetSettings(
     val sshPort: Int = 22,
     val sshUser: String = "",
     val sshPass: String = "",
-    val strictLock: Boolean = true
+    val strictLock: Boolean = true,
+    val blockIdForMuse: Boolean = true
 )
 
 data class IpStatus(
@@ -241,7 +242,8 @@ object NetworkTunnel {
             sshPort = sp.getInt("sshPort", 22),
             sshUser = sp.getString("sshUser", "") ?: "",
             sshPass = sp.getString("sshPass", "") ?: "",
-            strictLock = sp.getBoolean("strictLock", true)
+            strictLock = sp.getBoolean("strictLock", true),
+            blockIdForMuse = sp.getBoolean("blockIdForMuse", true)
         )
     }
 
@@ -258,6 +260,7 @@ object NetworkTunnel {
             .putString("sshUser", s.sshUser.trim())
             .putString("sshPass", s.sshPass)
             .putBoolean("strictLock", s.strictLock)
+            .putBoolean("blockIdForMuse", s.blockIdForMuse)
             .apply()
     }
 
@@ -363,6 +366,20 @@ object NetworkTunnel {
             )
         } catch (e: Exception) {
             IpStatus(error = "Gagal cek IP")
+        }
+    }
+
+    fun timezoneForCountry(code: String): Triple<String, Int, String> {
+        return when (code.trim().uppercase()) {
+            "CA" -> Triple("America/Toronto", 300, "en-CA")
+            "US" -> Triple("America/New_York", 300, "en-US")
+            "SG" -> Triple("Asia/Singapore", -480, "en-SG")
+            "JP" -> Triple("Asia/Tokyo", -540, "ja-JP")
+            "AU" -> Triple("Australia/Sydney", -600, "en-AU")
+            "GB", "UK" -> Triple("Europe/London", 0, "en-GB")
+            "DE" -> Triple("Europe/Berlin", -60, "en-US")
+            "NL" -> Triple("Europe/Amsterdam", -60, "en-US")
+            else -> Triple("America/New_York", 300, "en-US")
         }
     }
 

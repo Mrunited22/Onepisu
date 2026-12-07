@@ -201,6 +201,7 @@ fun NetworkTunnelDialog(
     var sshUser by remember { mutableStateOf(initial.sshUser) }
     var sshPass by remember { mutableStateOf(initial.sshPass) }
     var strictLock by remember { mutableStateOf(initial.strictLock) }
+    var blockIdForMuse by remember { mutableStateOf(initial.blockIdForMuse) }
 
     val sshRunning by SshTunnel.isRunning
     val sshConnecting by SshTunnel.isConnecting
@@ -217,7 +218,8 @@ fun NetworkTunnelDialog(
         sshPort = sshPort.toIntOrNull() ?: 22,
         sshUser = sshUser.trim(),
         sshPass = sshPass,
-        strictLock = strictLock
+        strictLock = strictLock,
+        blockIdForMuse = blockIdForMuse
     )
 
     AlertDialog(
@@ -388,6 +390,14 @@ fun NetworkTunnelDialog(
                             )
                         }
                     }
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Anti-Indonesia Khusus Muse AI", color = GoldAccent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Blokir jika IP ID + samarkan zona waktu & WebRTC", color = TextSecondary, fontSize = 10.sp)
+                    }
+                    Switch(checked = blockIdForMuse, onCheckedChange = { blockIdForMuse = it })
                 }
 
                 if (mode != TunnelMode.DIRECT) {
