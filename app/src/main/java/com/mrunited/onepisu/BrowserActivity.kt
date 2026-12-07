@@ -11,7 +11,12 @@ import android.net.Uri
 import java.io.ByteArrayInputStream
 import android.os.Build
 import android.os.Bundle
+import android.content.ContentValues
 import android.os.Environment
+import android.provider.MediaStore
+import android.util.Base64
+import java.io.File
+import java.io.FileOutputStream
 import android.os.Message
 import android.view.View
 import android.view.ViewGroup
@@ -481,8 +486,21 @@ class BrowserActivity : ComponentActivity() {
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             userAgentString = if (baseUrl.contains("whatsapp.com")) DESKTOP_UA else MOBILE_UA
         }
+        webView.addJavascriptInterface(DownloadJsBridge(), "OnepisuDL")
 
         webView.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
+            val guessedName = URLUtil.guessFileName(url, contentDisposition, mimeType)
+            if (url.startsWith("data:")) {
+                saveBase64ToDownloads(url, guessedName, mimeType ?: "application/octet-stream")
+                return@setDownloadListener
+            }
+            if (url.startsWith("blob:")) {
+                val uJson = org.json.JSONObject.quote(url)
+                val fJson = org.json.JSONObject.quote(guessedName)
+                val js = "(function(){fetch(" + uJson + ").then(function(r){return r.blob();}).then(function(b){var fr=new FileReader();fr.onloadend=function(){OnepisuDL.saveBase64(fr.result," + fJson + ",b.type||'application/octet-stream');};fr.readAsDataURL(b);}).catch(function(e){OnepisuDL.onError(''+e);});})();"
+                webView.evaluateJavascript(js, null)
+                return@setDownloadListener
+            }
             try {
                 val dm = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
                 val req = DownloadManager.Request(Uri.parse(url)).apply {
@@ -647,6 +665,53 @@ class BrowserActivity : ComponentActivity() {
             vpnDropCallback = cb
             cm.registerDefaultNetworkCallback(cb)
         } catch (_: Exception) {}
+    }
+
+    inner class DownloadJsBridge {
+        @JavascriptInterface
+        fun saveBase64(dataUrl: String, fileName: String, mimeType: String) {
+            runOnUiThread { saveBase64ToDownloads(dataUrl, fileName, mimeType) }
+        }
+
+        @JavascriptInterface
+        fun onError(msg: String) {
+            runOnUiThread {
+                Toast.makeText(this@BrowserActivity, "Gagal unduh blob: $msg", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun saveBase64ToDownloads(dataUrl: String, rawName: String, mimeType: String) {
+        try {
+            val b64 = dataUrl.substringAfter("base64,", "")
+            if (b64.isBlank()) return
+            val bytes = Base64.decode(b64, Base64.DEFAULT)
+            var safeName = rawName.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "onepisu_file" }
+            if (!safeName.contains(".")) {
+                val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType) ?: "bin"
+                safeName = "$safeName.$ext"
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val cv = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, safeName)
+                    put(MediaStore.Downloads.MIME_TYPE, mimeType)
+                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                }
+                val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv)
+                if (uri != null) {
+                    contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                    Toast.makeText(this, "Tersimpan di Download/$safeName", Toast.LENGTH_SHORT).show()
+                }
+            } else {
+                val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                if (!dir.exists()) dir.mkdirs()
+                val outFile = File(dir, safeName)
+                FileOutputStream(outFile).use { it.write(bytes) }
+                Toast.makeText(this, "Tersimpan di Download/$safeName", Toast.LENGTH_SHORT).show()
+            }
+        } catch (e: Exception) {
+            Toast.makeText(this, "Gagal simpan file: ${e.message}", Toast.LENGTH_SHORT).show()
+        }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
