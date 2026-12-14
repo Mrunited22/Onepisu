@@ -43,7 +43,12 @@ data class NetSettings(
     val sshUser: String = "",
     val sshPass: String = "",
     val strictLock: Boolean = true,
-    val blockIdForMuse: Boolean = true
+    val blockIdForMuse: Boolean = true,
+    // v1.4 anti-lacak: cookie pihak ketiga mati secara bawaan.
+    // WebView hanya bisa semua-atau-tidak per WebView (tidak ada izin
+    // per-domain login), jadi ini saklar manual: nyalakan hanya jika
+    // ada login yang gagal gara-gara cookie pihak ketiga diblokir.
+    val allowThirdPartyCookies: Boolean = false
 )
 
 data class IpStatus(
@@ -243,7 +248,8 @@ object NetworkTunnel {
             sshUser = sp.getString("sshUser", "") ?: "",
             sshPass = sp.getString("sshPass", "") ?: "",
             strictLock = sp.getBoolean("strictLock", true),
-            blockIdForMuse = sp.getBoolean("blockIdForMuse", true)
+            blockIdForMuse = sp.getBoolean("blockIdForMuse", true),
+            allowThirdPartyCookies = sp.getBoolean("allowThirdPartyCookies", false)
         )
     }
 
@@ -261,6 +267,7 @@ object NetworkTunnel {
             .putString("sshPass", s.sshPass)
             .putBoolean("strictLock", s.strictLock)
             .putBoolean("blockIdForMuse", s.blockIdForMuse)
+            .putBoolean("allowThirdPartyCookies", s.allowThirdPartyCookies)
             .apply()
     }
 
@@ -281,9 +288,18 @@ object NetworkTunnel {
                 }
                 TunnelMode.PROXY -> {
                     if (s.proxyHost.isBlank() || s.proxyPort <= 0) {
-                        ProxyController.getInstance().clearProxyOverride(exec) { onReady() }
+                        if (s.strictLock) {
+                            // Kunci ketat: proxy belum diisi = jangan jalan direct (IP bocor).
+                            // Arahkan ke port mati sampai proxy diisi benar.
+                            val b = ProxyConfig.Builder().addProxyRule("socks://127.0.0.1:9")
+                            ProxyController.getInstance().setProxyOverride(b.build(), exec) { onReady() }
+                        } else {
+                            ProxyController.getInstance().clearProxyOverride(exec) { onReady() }
+                        }
                     } else {
-                        val scheme = if (s.proxyType == "SOCKS5") "socks5" else "http"
+                        // Skema resmi androidx ProxyConfig untuk SOCKS adalah "socks",
+                        // bukan "socks5" (yang diam-diam gagal di sebagian perangkat).
+                        val scheme = if (s.proxyType == "SOCKS5") "socks" else "http"
                         val b = ProxyConfig.Builder().addProxyRule("$scheme://${s.proxyHost.trim()}:${s.proxyPort}")
                         if (!s.strictLock) b.addDirect()
                         ProxyController.getInstance().setProxyOverride(b.build(), exec) { onReady() }
@@ -292,12 +308,12 @@ object NetworkTunnel {
                 TunnelMode.SSH -> {
                     val port = SshTunnel.localSocksPort
                     if (SshTunnel.isRunning.value && port > 0) {
-                        val b = ProxyConfig.Builder().addProxyRule("socks5://127.0.0.1:$port")
+                        val b = ProxyConfig.Builder().addProxyRule("socks://127.0.0.1:$port")
                         if (!s.strictLock) b.addDirect()
                         ProxyController.getInstance().setProxyOverride(b.build(), exec) { onReady() }
                     } else if (s.strictLock) {
                         // Kunci ketat: arahkan ke port mati agar IP asli tidak bocor saat SSH putus
-                        val b = ProxyConfig.Builder().addProxyRule("socks5://127.0.0.1:9")
+                        val b = ProxyConfig.Builder().addProxyRule("socks://127.0.0.1:9")
                         ProxyController.getInstance().setProxyOverride(b.build(), exec) { onReady() }
                     } else {
                         ProxyController.getInstance().clearProxyOverride(exec) { onReady() }

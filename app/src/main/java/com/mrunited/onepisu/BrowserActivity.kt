@@ -71,6 +71,13 @@ class BrowserActivity : ComponentActivity() {
             "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
         const val DESKTOP_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+        // v1.4: WebRTC bisa membocorkan IP asli di luar tunnel/proxy WebView,
+        // jadi dimatikan untuk SEMUA layanan, bukan cuma Muse.
+        const val WEBRTC_OFF_JS =
+            "(function(){try{window.RTCPeerConnection=undefined;" +
+            "window.webkitRTCPeerConnection=undefined;" +
+            "window.mozRTCPeerConnection=undefined;}catch(e){}})();"
     }
 
     private lateinit var vault: CookieVault
@@ -87,6 +94,7 @@ class BrowserActivity : ComponentActivity() {
     private var mainWebView: WebView? = null
     private var splitWebView: WebView? = null
     private var docScriptHandler: ScriptHandler? = null
+    private var webrtcScriptHandlers = mutableListOf<ScriptHandler>()
     private var activeShieldJs: String = ""
     private var activeAcceptLang: String = "en-US,en;q=0.9"
     private var isBlockedState: Boolean = false
@@ -237,6 +245,8 @@ class BrowserActivity : ComponentActivity() {
                                     if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
                                         vpnDropCallback?.let { try { (getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager).unregisterNetworkCallback(it) } catch (_: Exception) {} }
         docScriptHandler?.remove()
+        webrtcScriptHandlers.forEach { try { it.remove() } catch (_: Exception) {} }
+        webrtcScriptHandlers.clear()
                                         docScriptHandler = WebViewCompat.addDocumentStartJavaScript(wv, activeShieldJs, setOf("*"))
                                     }
                                     val headers = mapOf("Accept-Language" to activeAcceptLang)
@@ -467,7 +477,21 @@ class BrowserActivity : ComponentActivity() {
     private fun setupWebView(webView: WebView, onProgress: (Int) -> Unit, onTitle: (String) -> Unit) {
         val cm = CookieManager.getInstance()
         cm.setAcceptCookie(true)
-        cm.setAcceptThirdPartyCookies(webView, true)
+        // Cookie pihak ketiga (pelacak antar-situs) mati secara bawaan.
+        // WebView tidak mendukung izin per-domain login, jadi pengguna bisa
+        // menyalakannya lagi lewat saklar di menu Jaringan jika login gagal.
+        cm.setAcceptThirdPartyCookies(
+            webView,
+            NetworkTunnel.load(this).allowThirdPartyCookies
+        )
+        // Pasang pemati WebRTC sejak awal dokumen untuk semua layanan.
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            try {
+                webrtcScriptHandlers.add(
+                    WebViewCompat.addDocumentStartJavaScript(webView, WEBRTC_OFF_JS, setOf("*"))
+                )
+            } catch (_: Exception) {}
+        }
 
         webView.settings.apply {
             javaScriptEnabled = true
@@ -498,6 +522,48 @@ class BrowserActivity : ComponentActivity() {
                 val uJson = org.json.JSONObject.quote(url)
                 val fJson = org.json.JSONObject.quote(guessedName)
                 val js = "(function(){fetch(" + uJson + ").then(function(r){return r.blob();}).then(function(b){var fr=new FileReader();fr.onloadend=function(){OnepisuDL.saveBase64(fr.result," + fJson + ",b.type||'application/octet-stream');};fr.readAsDataURL(b);}).catch(function(e){OnepisuDL.onError(''+e);});})();"
+                webView.evaluateJavascript(js, null)
+                return@setDownloadListener
+            }
+            // v1.4 anti-bocor: DownloadManager Android berjalan DI LUAR
+            // proxy/tunnel WebView, jadi IP asli bocor saat mode SSH/Proxy.
+            // Di mode tunnel, unduh lewat fetch di dalam halaman (ikut proxy
+            // WebView) lalu simpan lewat jembatan JS yang sudah ada.
+            // Catatan: fetch lintas-origin bisa ditolak server (CORS); kalau
+            // gagal, pengguna diberi tahu, bukan diam-diam jalan direct.
+            val net = NetworkTunnel.load(this@BrowserActivity)
+            if (net.mode != TunnelMode.DIRECT) {
+                if (net.strictLock && net.mode == TunnelMode.SSH &&
+                    !com.mrunited.onepisu.data.SshTunnel.isRunning.value
+                ) {
+                    Toast.makeText(
+                        this@BrowserActivity,
+                        "Download diblokir: SSH belum terhubung (anti bocor IP). Hubungkan SSH dulu.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    return@setDownloadListener
+                }
+                if (net.strictLock && net.mode == TunnelMode.PROXY &&
+                    (net.proxyHost.isBlank() || net.proxyPort <= 0)
+                ) {
+                    Toast.makeText(
+                        this@BrowserActivity,
+                        "Download diblokir: proxy belum diisi (anti bocor IP). Isi proxy dulu di menu Jaringan.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    return@setDownloadListener
+                }
+                Toast.makeText(
+                    this@BrowserActivity,
+                    "Mengunduh lewat tunnel (anti bocor IP)...",
+                    Toast.LENGTH_SHORT
+                ).show()
+                val uJson = org.json.JSONObject.quote(url)
+                val fJson = org.json.JSONObject.quote(guessedName)
+                val js = "(function(){fetch(" + uJson + ",{credentials:'include'})" +
+                    ".then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.blob();})" +
+                    ".then(function(b){var fr=new FileReader();fr.onloadend=function(){OnepisuDL.saveBase64(fr.result," + fJson + ",b.type||'application/octet-stream');};fr.readAsDataURL(b);})" +
+                    ".catch(function(e){OnepisuDL.onError('Download lewat tunnel gagal: '+e+'. Server mungkin menolak (CORS). Ganti mode Direct jika tetap mau unduh.');});})();"
                 webView.evaluateJavascript(js, null)
                 return@setDownloadListener
             }
@@ -555,8 +621,12 @@ class BrowserActivity : ComponentActivity() {
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                 super.onPageStarted(view, url, favicon)
-                if (antiIdEnabled && activeShieldJs.isNotBlank() && !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-                    view?.evaluateJavascript(activeShieldJs, null)
+                if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                    // Cadangan pemati WebRTC untuk semua layanan.
+                    view?.evaluateJavascript(WEBRTC_OFF_JS, null)
+                    if (antiIdEnabled && activeShieldJs.isNotBlank()) {
+                        view?.evaluateJavascript(activeShieldJs, null)
+                    }
                 }
             }
 

@@ -202,6 +202,7 @@ fun NetworkTunnelDialog(
     var sshPass by remember { mutableStateOf(initial.sshPass) }
     var strictLock by remember { mutableStateOf(initial.strictLock) }
     var blockIdForMuse by remember { mutableStateOf(initial.blockIdForMuse) }
+    var allowThirdPartyCookies by remember { mutableStateOf(initial.allowThirdPartyCookies) }
 
     val sshRunning by SshTunnel.isRunning
     val sshConnecting by SshTunnel.isConnecting
@@ -219,7 +220,8 @@ fun NetworkTunnelDialog(
         sshUser = sshUser.trim(),
         sshPass = sshPass,
         strictLock = strictLock,
-        blockIdForMuse = blockIdForMuse
+        blockIdForMuse = blockIdForMuse,
+        allowThirdPartyCookies = allowThirdPartyCookies
     )
 
     AlertDialog(
@@ -400,6 +402,14 @@ fun NetworkTunnelDialog(
                     Switch(checked = blockIdForMuse, onCheckedChange = { blockIdForMuse = it })
                 }
 
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Cookie Pihak Ketiga", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Mati = pelacak antar-situs diblokir. Nyalakan hanya jika ada login yang gagal.", color = TextSecondary, fontSize = 10.sp)
+                    }
+                    Switch(checked = allowThirdPartyCookies, onCheckedChange = { allowThirdPartyCookies = it })
+                }
+
                 if (mode != TunnelMode.DIRECT) {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.weight(1f)) {
@@ -425,7 +435,7 @@ fun AboutOnepisuDialog(onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = NavyCard,
-        title = { Text("Onepisu v1.2.0", color = TextPrimary, fontWeight = FontWeight.Bold) },
+        title = { Text("Onepisu v1.4.0", color = TextPrimary, fontWeight = FontWeight.Bold) },
         text = {
             Text(
                 text = "Semua AI, Sosmed & Gmail dalam satu aplikasi tanpa server.\n\n" +

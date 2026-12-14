@@ -232,6 +232,9 @@ class CookieVault(private val context: Context) {
         if (cookies.isEmpty()) return
         withContext(Dispatchers.Main) {
             val cm = CookieManager.getInstance()
+            // Di sini tidak ada referensi WebView, jadi pengaturan cookie
+            // pihak ketiga tidak bisa diubah dari sini; itu diatur per
+            // WebView di BrowserActivity.setupWebView (mati secara bawaan).
             cm.setAcceptCookie(true)
             for (c in cookies) {
                 val cleanHost = c.domain.trimStart('.').ifBlank { extractHost(c.url) }

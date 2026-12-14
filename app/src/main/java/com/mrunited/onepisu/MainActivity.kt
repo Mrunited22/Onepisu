@@ -136,6 +136,31 @@ fun OnepisuDashboard(vault: CookieVault) {
                     refreshIp()
                 }
             }
+            // v1.4 anti-bocor: kunci ketat + tunnel belum siap = jangan buka
+            // akun secara direct. Sebelumnya SSH host kosong / proxy kosong
+            // tetap membuka akun dengan IP asli.
+            if (netSettings.strictLock && netSettings.mode == TunnelMode.SSH &&
+                !SshTunnel.isRunning.value
+            ) {
+                Toast.makeText(
+                    context,
+                    "Diblokir anti bocor IP: SSH belum terhubung. Isi & hubungkan SSH di menu Jaringan, atau matikan Kunci Ketat.",
+                    Toast.LENGTH_LONG
+                ).show()
+                isSwitching = false
+                return@launch
+            }
+            if (netSettings.strictLock && netSettings.mode == TunnelMode.PROXY &&
+                (netSettings.proxyHost.isBlank() || netSettings.proxyPort <= 0)
+            ) {
+                Toast.makeText(
+                    context,
+                    "Diblokir anti bocor IP: proxy belum diisi. Isi proxy di menu Jaringan, atau matikan Kunci Ketat.",
+                    Toast.LENGTH_LONG
+                ).show()
+                isSwitching = false
+                return@launch
+            }
             vault.prepareWebViewForAccount(account.id, emptyList())
             appState = vault.loadState()
             isSwitching = false
