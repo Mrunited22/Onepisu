@@ -45,6 +45,7 @@ object DefaultCatalog {
         ServiceDef("gemini", "Gemini", "https://gemini.google.com", ServiceCategory.AI, 0xFF4285F4),
         ServiceDef("claude", "Claude", "https://claude.ai", ServiceCategory.AI, 0xFFD97757),
         ServiceDef("museai", "Muse AI", "https://muse.ai", ServiceCategory.AI, 0xFF2563EB),
+        ServiceDef("aistudio", "Google AI Studio", "https://aistudio.google.com", ServiceCategory.AI, 0xFF1A73E8),
         ServiceDef("dola", "Dola", "https://www.cici.com", ServiceCategory.AI, 0xFF8B5CF6),
         ServiceDef("deepseek", "DeepSeek", "https://chat.deepseek.com", ServiceCategory.AI, 0xFF4F46E5),
         ServiceDef("grok", "Grok", "https://grok.com", ServiceCategory.AI, 0xFF64748B),

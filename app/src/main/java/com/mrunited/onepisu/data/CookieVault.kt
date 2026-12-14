@@ -32,7 +32,32 @@ class CookieVault(private val context: Context) {
             return initial
         }
         return try {
-            parseStateJson(JSONObject(stateFile.readText()))
+            val loaded = parseStateJson(JSONObject(stateFile.readText()))
+            // Layanan bawaan baru (mis. Google AI Studio) harus muncul juga
+            // di instalasi lama yang state-nya sudah tersimpan.
+            val missingServices = DefaultCatalog.defaultServices.filter { def ->
+                loaded.services.none { it.id == def.id }
+            }
+            if (missingServices.isEmpty()) {
+                loaded
+            } else {
+                val newAccounts = missingServices
+                    .filter { def -> loaded.accounts.none { it.serviceId == def.id } }
+                    .map { def ->
+                        AccountSlot(
+                            id = "init_${def.id}_1",
+                            serviceId = def.id,
+                            label = "1 ${def.name}",
+                            visitedOrigins = listOf(def.url)
+                        )
+                    }
+                val merged = loaded.copy(
+                    services = loaded.services + missingServices,
+                    accounts = loaded.accounts + newAccounts
+                )
+                saveState(merged)
+                merged
+            }
         } catch (e: Exception) {
             DefaultCatalog.createInitialState()
         }
