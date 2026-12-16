@@ -471,7 +471,7 @@ object NetworkTunnel {
                 if (SshTunnel.isRunning.value && SshTunnel.localSocksPort > 0) {
                     Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", SshTunnel.localSocksPort))
                 } else {
-                    return@withContext rememberIfGood(context, IpStatus(error = "SSH belum terhubung")
+                    return@withContext IpStatus(error = "SSH belum terhubung")
                 }
             }
         }
@@ -487,7 +487,7 @@ object NetworkTunnel {
             val obj = JSONObject(body)
             if (obj.optBoolean("success", true) && obj.has("ip")) {
                 val cc = obj.optString("country_code", "")
-                return@withContext IpStatus(
+                return@withContext rememberIfGood(context, IpStatus(
                     ip = obj.optString("ip", ""),
                     country = obj.optString("country", cc),
                     countryCode = cc,
