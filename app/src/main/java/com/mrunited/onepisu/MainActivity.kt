@@ -1,9 +1,6 @@
 package com.mrunited.onepisu
 
-import android.Manifest
 import android.content.Intent
-import android.content.pm.PackageManager
-import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -46,9 +43,6 @@ import com.mrunited.onepisu.ui.theme.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import java.util.UUID
 
 class MainActivity : ComponentActivity() {
@@ -74,28 +68,8 @@ fun OnepisuDashboard(vault: CookieVault) {
     var selectedTab by remember { mutableIntStateOf(0) }
     val expandedServices = remember { mutableStateMapOf<String, Boolean>() }
 
-    var netSettings by remember { mutableStateOf(NetworkTunnel.load(context)) }
-    var ipStatus by remember { mutableStateOf(IpStatus(loading = true)) }
-    var lastIp by remember { mutableStateOf(NetworkTunnel.loadLastIp(context)) }
-    val sshRunning by SshTunnel.isRunning
-
-    // Izin notifikasi Android 13+ untuk penjaga SSH latar belakang.
-    // Diminta sekali saat mode SSH dipakai, tidak mengganggu kalau ditolak:
-    // tunnel tetap jalan, hanya tanpa notifikasi penjaga.
-    val notifPermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { }
-    fun requestNotifPermissionIfNeeded() {
-        if (Build.VERSION.SDK_INT >= 33 &&
-            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
-            PackageManager.PERMISSION_GRANTED
-        ) {
-            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-        }
-    }
 
     var showMenuDialog by remember { mutableStateOf(false) }
-    var showNetworkDialog by remember { mutableStateOf(false) }
     var showAboutDialog by remember { mutableStateOf(false) }
     var showAddServiceDialog by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<AccountSlot?>(null) }
@@ -108,43 +82,16 @@ fun OnepisuDashboard(vault: CookieVault) {
     var pendingExportPassword by remember { mutableStateOf<String?>(null) }
     var pendingImportEncrypted by remember { mutableStateOf<String?>(null) }
 
-    fun refreshIp() {
-        ipStatus = ipStatus.copy(loading = true, error = null)
-        scope.launch {
-            ipStatus = NetworkTunnel.fetchCurrentIp(context)
-            lastIp = NetworkTunnel.loadLastIp(context)
-        }
-    }
-
     LaunchedEffect(Unit) {
-        if (netSettings.mode == TunnelMode.SSH) requestNotifPermissionIfNeeded()
-        refreshIp()
+        // v1.7 prewarm: mesin WebView siap sebelum akun dibuka.
+        BrowserActivity.prewarm(context)
     }
 
     fun applyImportResult(result: SyncImportResult, wasEncrypted: Boolean) {
         appState = result.state
-        val net = result.netSettings
-        if (net != null) {
-            // Pengaturan SSH/proxy dari file langsung diterapkan, sama
-            // seperti disimpan dari menu Jaringan.
-            NetworkTunnel.save(context, net)
-            netSettings = net
-            if (SshTunnel.isRunning.value) {
-                // Putus tunnel lama: pengaturan sudah diganti hasil import,
-                // buka akun berikutnya akan connect ulang dengan yang baru.
-                SshTunnel.disconnect()
-            }
-            refreshIp()
-        }
-        val msg = when {
-            net != null && !wasEncrypted ->
-                "Sinkronisasi berhasil diimpor, pengaturan SSH ikut dipulihkan. Perhatian: file lama ini tidak terenkripsi, export ulang dengan password ya."
-            net != null ->
-                "Sinkronisasi berhasil diimpor, pengaturan SSH ikut dipulihkan!"
-            !wasEncrypted ->
-                "Sinkronisasi berhasil diimpor. Perhatian: file lama ini tidak terenkripsi, export ulang dengan password ya."
-            else -> "Sinkronisasi berhasil diimpor!"
-        }
+        val msg = if (!wasEncrypted)
+            "Sinkronisasi berhasil diimpor. Perhatian: file lama ini tidak terenkripsi, export ulang dengan password ya."
+        else "Sinkronisasi berhasil diimpor!"
         Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
     }
 
@@ -156,7 +103,7 @@ fun OnepisuDashboard(vault: CookieVault) {
         if (uri != null && password != null) {
             scope.launch {
                 try {
-                    val plain = vault.exportSyncJson(appState, NetworkTunnel.load(context))
+                    val plain = vault.exportSyncJson(appState)
                     val encrypted = withContext(Dispatchers.Default) {
                         SyncCrypto.encrypt(plain, password, SyncCrypto.FORMAT_ONEPISU)
                     }
@@ -214,43 +161,7 @@ fun OnepisuDashboard(vault: CookieVault) {
         val svc = appState.services.find { it.id == account.serviceId } ?: return
         isSwitching = true
         scope.launch {
-            if (netSettings.mode == TunnelMode.SSH && !SshTunnel.isRunning.value && netSettings.sshHost.isNotBlank()) {
-                val (ok, msg) = SshTunnel.connect(netSettings, context)
-                if (!ok) {
-                    Toast.makeText(context, "SSH Gagal: $msg", Toast.LENGTH_LONG).show()
-                    if (netSettings.strictLock) {
-                        isSwitching = false
-                        return@launch
-                    }
-                } else {
-                    refreshIp()
-                }
-            }
-            // v1.4 anti-bocor: kunci ketat + tunnel belum siap = jangan buka
-            // akun secara direct. Sebelumnya SSH host kosong / proxy kosong
-            // tetap membuka akun dengan IP asli.
-            if (netSettings.strictLock && netSettings.mode == TunnelMode.SSH &&
-                !SshTunnel.isRunning.value
-            ) {
-                Toast.makeText(
-                    context,
-                    "Diblokir anti bocor IP: SSH belum terhubung. Isi & hubungkan SSH di menu Jaringan, atau matikan Kunci Ketat.",
-                    Toast.LENGTH_LONG
-                ).show()
-                isSwitching = false
-                return@launch
-            }
-            if (netSettings.strictLock && netSettings.mode == TunnelMode.PROXY &&
-                (netSettings.proxyHost.isBlank() || netSettings.proxyPort <= 0)
-            ) {
-                Toast.makeText(
-                    context,
-                    "Diblokir anti bocor IP: proxy belum diisi. Isi proxy di menu Jaringan, atau matikan Kunci Ketat.",
-                    Toast.LENGTH_LONG
-                ).show()
-                isSwitching = false
-                return@launch
-            }
+            // v1.7 mode normal: langsung buka, tanpa tunggu apa pun.
             vault.prepareWebViewForAccount(account.id, emptyList())
             appState = vault.loadState()
             isSwitching = false
@@ -296,94 +207,11 @@ fun OnepisuDashboard(vault: CookieVault) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Onepisu", color = TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold)
                     Text("Semua AI, Sosmed & Mail • Satu Aplikasi", color = GoldAccent, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                    Text("v1.6.0 • ${appState.accounts.size} slot akun tersimpan", color = TextSecondary, fontSize = 11.sp)
+                    Text("v1.7.0 Ngebut • ${appState.accounts.size} slot akun tersimpan", color = TextSecondary, fontSize = 11.sp)
                 }
             }
 
             Spacer(Modifier.height(8.dp))
-
-            // Live IP & Country Indicator Pill
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(NavyCard)
-                    .border(
-                        1.dp,
-                        if (netSettings.mode != TunnelMode.DIRECT && (netSettings.mode == TunnelMode.PROXY || sshRunning)) Color(0xFF4ADE80) else NavyBorder,
-                        RoundedCornerShape(12.dp)
-                    )
-                    .clickable { showNetworkDialog = true }
-                    .padding(horizontal = 10.dp, vertical = 7.dp)
-            ) {
-                val modeTag = when (netSettings.mode) {
-                    TunnelMode.DIRECT -> "Direct"
-                    TunnelMode.SSH -> if (sshRunning) "SSH ON" else "SSH OFF"
-                    TunnelMode.PROXY -> "Proxy"
-                }
-                val ipLine = when {
-                    ipStatus.loading -> "Mengecek IP & negara..."
-                    ipStatus.error != null -> "${ipStatus.error} ($modeTag)"
-                    ipStatus.ip.isNotBlank() -> "${ipStatus.flag} ${ipStatus.country} • ${ipStatus.ip} ($modeTag)"
-                    else -> "Tap untuk atur SSH / Proxy ($modeTag)"
-                }
-                Text(
-                    text = ipLine,
-                    color = if (netSettings.mode != TunnelMode.DIRECT && sshRunning) Color(0xFF4ADE80) else TextPrimary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                Icon(
-                    imageVector = Icons.Default.Refresh,
-                    contentDescription = "Refresh IP",
-                    tint = GoldAccent,
-                    modifier = Modifier.size(18.dp).clickable { refreshIp() }
-                )
-            }
-
-            // Kartu IP & zona waktu terakhir: tetap tampil walau SSH mati.
-            lastIp?.let { info ->
-                Spacer(Modifier.height(8.dp))
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(NavyCard)
-                        .border(1.dp, NavyBorder, RoundedCornerShape(12.dp))
-                        .padding(horizontal = 10.dp, vertical = 7.dp)
-                ) {
-                    val place = listOf(info.city, info.country)
-                        .filter { it.isNotBlank() }.joinToString(", ")
-                    Text(
-                        text = "🛡 IP terakhir: ${info.flag} $place • ${info.ip}",
-                        color = TextPrimary,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    val detected = if (info.detectedAtMs > 0) {
-                        SimpleDateFormat("dd MMM HH:mm", Locale("id", "ID"))
-                            .format(Date(info.detectedAtMs))
-                    } else "-"
-                    Text(
-                        text = "Zona waktu terkunci: ${info.timezone} • terdeteksi $detected",
-                        color = TextSecondary,
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "Zona ini tetap dipakai walau SSH mati, sampai IP baru terdeteksi.",
-                        color = TextSecondary,
-                        fontSize = 11.sp
-                    )
-                }
-            }
 
             Spacer(Modifier.height(10.dp))
 
@@ -417,8 +245,7 @@ fun OnepisuDashboard(vault: CookieVault) {
                 )
                 IconButton(onClick = {
                     appState = vault.loadState()
-                    refreshIp()
-                    Toast.makeText(context, "Data & IP dimuat ulang", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, "Data dimuat ulang", Toast.LENGTH_SHORT).show()
                 }) {
                     Icon(Icons.Default.Refresh, contentDescription = "Refresh", tint = GoldAccent)
                 }
@@ -853,11 +680,6 @@ fun OnepisuDashboard(vault: CookieVault) {
             title = { Text("Menu Onepisu", color = TextPrimary, fontWeight = FontWeight.Bold) },
             text = {
                 Column {
-                    TextButton(onClick = { showMenuDialog = false; showNetworkDialog = true }) {
-                        Icon(Icons.Default.Lock, contentDescription = null, tint = GoldAccent)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Jaringan: SSH Gratis & Proxy", color = TextPrimary)
-                    }
                     TextButton(onClick = { showMenuDialog = false; showAddServiceDialog = true }) {
                         Icon(Icons.Default.Add, contentDescription = null, tint = GoldAccent)
                         Spacer(Modifier.width(8.dp))
@@ -881,42 +703,6 @@ fun OnepisuDashboard(vault: CookieVault) {
                 }
             },
             confirmButton = { TextButton(onClick = { showMenuDialog = false }) { Text("TUTUP", color = GoldAccent) } }
-        )
-    }
-
-    if (showNetworkDialog) {
-        NetworkTunnelDialog(
-            initial = netSettings,
-            ipStatus = ipStatus,
-            onDismiss = { showNetworkDialog = false },
-            onSave = { next ->
-                NetworkTunnel.save(context, next)
-                netSettings = next
-                if (next.mode != TunnelMode.SSH && SshTunnel.isRunning.value) {
-                    SshTunnel.disconnect()
-                }
-                showNetworkDialog = false
-                refreshIp()
-            },
-            onConnectSsh = { next ->
-                NetworkTunnel.save(context, next)
-                netSettings = next
-                scope.launch {
-                    requestNotifPermissionIfNeeded()
-                    val (ok, msg) = SshTunnel.connect(next, context)
-                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                    if (ok) refreshIp()
-                }
-            },
-            onDisconnectSsh = {
-                SshTunnel.disconnect()
-                refreshIp()
-            },
-            onRefreshIp = { next ->
-                NetworkTunnel.save(context, next)
-                netSettings = next
-                refreshIp()
-            }
         )
     }
 

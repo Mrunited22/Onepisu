@@ -15,13 +15,21 @@ import kotlin.coroutines.resume
 
 /** Hasil import sync: state gabungan + pengaturan jaringan bila file membawanya. */
 data class SyncImportResult(
-    val state: AppState,
-    val netSettings: NetSettings?
+    val state: AppState
 )
 
 class CookieVault(private val context: Context) {
 
     private val stateFile = File(context.filesDir, "onepisu_state.json")
+
+    // v1.7 ngebut: state di-cache di memori (tidak baca+parse JSON dari
+    // disk tiap buka akun) dan tulis file di latar belakang, tidak
+    // memblokir UI. Cache dalam proses adalah sumber kebenaran.
+    companion object {
+        @Volatile private var cachedState: AppState? = null
+        private val ioExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
+        private val lastSnapshotAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    }
 
     private val commonAuthOrigins = listOf(
         "https://accounts.google.com",
@@ -32,6 +40,7 @@ class CookieVault(private val context: Context) {
     )
 
     fun loadState(): AppState {
+        cachedState?.let { return it }
         if (!stateFile.exists()) {
             val initial = DefaultCatalog.createInitialState()
             saveState(initial)
@@ -45,6 +54,7 @@ class CookieVault(private val context: Context) {
                 loaded.services.none { it.id == def.id }
             }
             if (missingServices.isEmpty()) {
+                cachedState = loaded
                 loaded
             } else {
                 val newAccounts = missingServices
@@ -70,15 +80,16 @@ class CookieVault(private val context: Context) {
     }
 
     fun saveState(state: AppState) {
-        stateFile.writeText(serializeStateJson(state).toString())
+        cachedState = state
+        ioExecutor.execute {
+            try { stateFile.writeText(serializeStateJson(state).toString()) } catch (_: Exception) {}
+        }
     }
 
-    fun exportSyncJson(state: AppState, netSettings: NetSettings? = null): String {
-        val root = serializeStateJson(state)
-        // Pengaturan SSH/proxy ikut di dalam file (yang kini terenkripsi
-        // password), biar pindah HP tidak perlu isi SSH ulang.
-        if (netSettings != null) root.put("netSettings", netSettingsToJson(netSettings))
-        return root.toString(2)
+    fun exportSyncJson(state: AppState): String {
+        // v1.7: hanya akun. File lama yang membawa netSettings tetap
+        // bisa diimport, bagian jaringannya diabaikan.
+        return serializeStateJson(state).toString(2)
     }
 
     fun importSyncJson(rawJson: String, current: AppState): AppState =
@@ -87,7 +98,6 @@ class CookieVault(private val context: Context) {
     fun importSync(rawJson: String, current: AppState): SyncImportResult {
         val root = JSONObject(rawJson)
         val imported = parseStateJson(root)
-        val importedNet = root.optJSONObject("netSettings")?.let { parseNetSettings(it) }
         val mergedServices = (current.services + imported.services).distinctBy { it.id }
 
         val currentById = current.accounts.associateBy { it.id }.toMutableMap()
@@ -105,46 +115,7 @@ class CookieVault(private val context: Context) {
         }
         val next = current.copy(services = mergedServices, accounts = currentById.values.toList())
         saveState(next)
-        return SyncImportResult(next, importedNet)
-    }
-
-    private fun netSettingsToJson(s: NetSettings): JSONObject = JSONObject().apply {
-        put("mode", s.mode.name)
-        put("proxyType", s.proxyType)
-        put("proxyHost", s.proxyHost)
-        put("proxyPort", s.proxyPort)
-        put("proxyUser", s.proxyUser)
-        put("proxyPass", s.proxyPass)
-        put("sshHost", s.sshHost)
-        put("sshPort", s.sshPort)
-        put("sshUser", s.sshUser)
-        put("sshPass", s.sshPass)
-        put("strictLock", s.strictLock)
-        put("blockIdForMuse", s.blockIdForMuse)
-        put("allowThirdPartyCookies", s.allowThirdPartyCookies)
-    }
-
-    private fun parseNetSettings(o: JSONObject): NetSettings {
-        val mode = try {
-            TunnelMode.valueOf(o.optString("mode", TunnelMode.DIRECT.name))
-        } catch (_: Exception) {
-            TunnelMode.DIRECT
-        }
-        return NetSettings(
-            mode = mode,
-            proxyType = o.optString("proxyType", "SOCKS5"),
-            proxyHost = o.optString("proxyHost", "127.0.0.1"),
-            proxyPort = o.optInt("proxyPort", 1080),
-            proxyUser = o.optString("proxyUser", ""),
-            proxyPass = o.optString("proxyPass", ""),
-            sshHost = o.optString("sshHost", ""),
-            sshPort = o.optInt("sshPort", 22),
-            sshUser = o.optString("sshUser", ""),
-            sshPass = o.optString("sshPass", ""),
-            strictLock = o.optBoolean("strictLock", true),
-            blockIdForMuse = o.optBoolean("blockIdForMuse", true),
-            allowThirdPartyCookies = o.optBoolean("allowThirdPartyCookies", false)
-        )
+        return SyncImportResult(next)
     }
 
     fun exportAccountCookiesJson(account: AccountSlot): String {
@@ -241,6 +212,7 @@ class CookieVault(private val context: Context) {
             out
         }
 
+        lastSnapshotAt[accountId] = System.currentTimeMillis()
         val merged = mergeCookieLists(target.cookies, captured)
         val updatedAccounts = state.accounts.map {
             if (it.id == accountId) it.copy(cookies = merged, visitedOrigins = origins.toList().takeLast(20)) else it
@@ -251,7 +223,11 @@ class CookieVault(private val context: Context) {
     suspend fun prepareWebViewForAccount(targetAccountId: String, extraOriginsBeforeSwitch: Collection<String>) {
         val state = loadState()
         val previousId = state.activeAccountId
-        if (previousId != null && previousId != targetAccountId) {
+        if (previousId == targetAccountId) return
+        // Snapshot akun sebelumnya baru saja diambil saat browser ditutup;
+        // jangan ulangi (itu salah satu biang lambat buka akun).
+        val lastSnap = if (previousId != null) lastSnapshotAt[previousId] ?: 0L else 0L
+        if (previousId != null && System.currentTimeMillis() - lastSnap > 30_000L) {
             snapshotActiveCookiesToAccount(previousId, extraOriginsBeforeSwitch)
         }
 
@@ -304,7 +280,8 @@ class CookieVault(private val context: Context) {
                 val cookieStr = "${c.name}=${c.value}; Path=$pathAttr$domainAttr$secureAttr"
                 cm.setCookie(targetUrl, cookieStr)
             }
-            cm.flush()
+            // Tanpa flush(): flush memblokir UI; CookieManager menyimpan
+            // sendiri secara asinkron.
         }
     }
 

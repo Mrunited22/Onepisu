@@ -56,7 +56,11 @@ object DefaultCatalog {
         ServiceDef("youtube", "YouTube", "https://m.youtube.com", ServiceCategory.SOCIAL, 0xFFFF0000),
         ServiceDef("x", "X", "https://x.com", ServiceCategory.SOCIAL, 0xFF475569),
         ServiceDef("github", "GitHub", "https://github.com", ServiceCategory.SOCIAL, 0xFF24292E),
-        ServiceDef("threads", "Threads", "https://www.threads.net", ServiceCategory.SOCIAL, 0xFF3F3F46)
+        ServiceDef("threads", "Threads", "https://www.threads.net", ServiceCategory.SOCIAL, 0xFF3F3F46),
+        ServiceDef("gdrive", "Google Drive", "https://drive.google.com", ServiceCategory.SOCIAL, 0xFF1FA463),
+        ServiceDef("shopee", "Shopee", "https://shopee.co.id", ServiceCategory.SOCIAL, 0xFFEE4D2D),
+        ServiceDef("messenger", "Messenger", "https://www.messenger.com", ServiceCategory.SOCIAL, 0xFF0084FF),
+        ServiceDef("whatsapp", "WhatsApp Web", "https://web.whatsapp.com", ServiceCategory.SOCIAL, 0xFF25D366)
     )
 
     fun createInitialState(): AppState {
