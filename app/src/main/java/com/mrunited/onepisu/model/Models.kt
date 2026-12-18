@@ -50,7 +50,7 @@ object DefaultCatalog {
         ServiceDef("deepseek", "DeepSeek", "https://chat.deepseek.com", ServiceCategory.AI, 0xFF4F46E5),
         ServiceDef("grok", "Grok", "https://grok.com", ServiceCategory.AI, 0xFF64748B),
         ServiceDef("facebook", "Facebook", "https://m.facebook.com", ServiceCategory.SOCIAL, 0xFF1877F2),
-        ServiceDef("gmail", "Gmail", "https://mail.google.com", ServiceCategory.SOCIAL, 0xFFEA4335),
+        ServiceDef("gmail", "Gmail", "https://mail.google.com/mail/u/0/", ServiceCategory.SOCIAL, 0xFFEA4335),
         ServiceDef("instagram", "Instagram", "https://www.instagram.com", ServiceCategory.SOCIAL, 0xFFE4405F),
         ServiceDef("tiktok", "TikTok", "https://www.tiktok.com", ServiceCategory.SOCIAL, 0xFF334155),
         ServiceDef("youtube", "YouTube", "https://m.youtube.com", ServiceCategory.SOCIAL, 0xFFFF0000),

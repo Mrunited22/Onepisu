@@ -6,6 +6,8 @@ import android.webkit.WebStorage
 import com.mrunited.onepisu.model.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -29,15 +31,46 @@ class CookieVault(private val context: Context) {
         @Volatile private var cachedState: AppState? = null
         private val ioExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
         private val lastSnapshotAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+        // v1.7.1: semua operasi cookie/state diserialkan. Snapshot latar
+        // belakang saat tutup TIDAK boleh balapan dengan ganti akun:
+        // tanpa kunci ini snapshot akun lama bisa menangkap cookie akun
+        // baru (atau menimpa activeAccountId) -> sesi Gmail hilang /
+        // tertukar antar slot, gejala "login ulang terus".
+        private val cookieMutex = Mutex()
     }
 
-    private val commonAuthOrigins = listOf(
+    // Origin auth Google yang harus ikut ditangkap untuk layanan Google:
+    // sesi Gmail hidup di cookie domain .google.com yang diset dari
+    // accounts.google.com, bukan cuma mail.google.com.
+    private val googleAuthOrigins = listOf(
         "https://accounts.google.com",
-        "https://www.google.com",
         "https://mail.google.com",
+        "https://drive.google.com",
+        "https://docs.google.com",
+        "https://myaccount.google.com",
+        "https://www.google.com",
+        "https://gemini.google.com",
+        "https://aistudio.google.com",
+        "https://play.google.com"
+    )
+
+    private val facebookAuthOrigins = listOf(
         "https://m.facebook.com",
         "https://www.facebook.com"
     )
+
+    private fun isGoogleHost(host: String): Boolean =
+        host == "google.com" || host.endsWith(".google.com") ||
+        host == "youtube.com" || host.endsWith(".youtube.com")
+
+    /** Domain simpan cookie: cookie Google disimpan sebagai .google.com
+     *  supaya saat di-inject terlihat di semua subdomain Google
+     *  (accounts/mail/drive), bukan terkunci di satu host. */
+    private fun storageDomainFor(host: String): String = when {
+        host == "google.com" || host.endsWith(".google.com") -> ".google.com"
+        host == "facebook.com" || host.endsWith(".facebook.com") -> ".facebook.com"
+        else -> host
+    }
 
     fun loadState(): AppState {
         cachedState?.let { return it }
@@ -80,9 +113,15 @@ class CookieVault(private val context: Context) {
     }
 
     fun saveState(state: AppState) {
-        cachedState = state
+        synchronized(CookieVault::class.java) { cachedState = state }
         ioExecutor.execute {
-            try { stateFile.writeText(serializeStateJson(state).toString()) } catch (_: Exception) {}
+            // Tulis state TERBARU saat giliran jalan, bukan salinan lama
+            // yang ditangkap saat antre: snapshot lama tidak boleh
+            // menimpa file dengan activeAccountId/akun yang sudah basi.
+            try {
+                val latest = cachedState ?: state
+                stateFile.writeText(serializeStateJson(latest).toString())
+            } catch (_: Exception) {}
         }
     }
 
@@ -179,15 +218,35 @@ class CookieVault(private val context: Context) {
     }
 
     suspend fun snapshotActiveCookiesToAccount(accountId: String, extraOrigins: Collection<String>) {
+        cookieMutex.withLock { snapshotLocked(accountId, extraOrigins) }
+    }
+
+    private suspend fun snapshotLocked(accountId: String, extraOrigins: Collection<String>) {
         val state = loadState()
+        // Penjaga balapan: cookie global sekarang milik akun aktif.
+        // Snapshot untuk akun lain akan menangkap cookie akun yang
+        // salah, jadi lewati. (Snapshot saat tutup/ganti akun terjadi
+        // selagi akun itu masih aktif, jadi tetap jalan.)
+        val active = state.activeAccountId
+        if (active != null && active != accountId) return
         val target = state.accounts.find { it.id == accountId } ?: return
         val svc = state.services.find { it.id == target.serviceId }
+
+        val visitedHosts = (target.visitedOrigins + extraOrigins).map { extractHost(it) }
+        val isGoogleService = svc != null && isGoogleHost(extractHost(svc.url)) ||
+            visitedHosts.any { isGoogleHost(it) }
+        val isFacebookService = svc != null && extractHost(svc.url).endsWith("facebook.com") ||
+            visitedHosts.any { it.endsWith("facebook.com") }
 
         val origins = LinkedHashSet<String>().apply {
             svc?.url?.let { add(normalizeOrigin(it)) }
             target.visitedOrigins.forEach { add(normalizeOrigin(it)) }
             extraOrigins.forEach { add(normalizeOrigin(it)) }
-            commonAuthOrigins.forEach { add(it) }
+            // Origin auth hanya untuk keluarga layanan yang relevan:
+            // dulu origin Google/Facebook ditangkap untuk SEMUA akun,
+            // cookie Google bisa nyangkut ke slot layanan lain.
+            if (isGoogleService) googleAuthOrigins.forEach { add(it) }
+            if (isFacebookService) facebookAuthOrigins.forEach { add(it) }
         }
 
         val captured = withContext(Dispatchers.Main) {
@@ -197,45 +256,67 @@ class CookieVault(private val context: Context) {
             for (origin in origins) {
                 val raw = cm.getCookie(origin) ?: continue
                 val host = extractHost(origin)
+                val domain = storageDomainFor(host)
                 raw.split(";").forEach { pair ->
                     val idx = pair.indexOf('=')
                     if (idx > 0) {
                         val name = pair.substring(0, idx).trim()
                         val value = pair.substring(idx + 1).trim()
-                        val key = "$host|$name"
+                        // __Host- wajib host-only, jangan digabung ke domain induk.
+                        val entryDomain = if (name.startsWith("__Host-")) host else domain
+                        val key = "$entryDomain|$name"
                         if (name.isNotEmpty() && seen.add(key)) {
-                            out.add(CookieEntry(origin, host, name, value, "/"))
+                            out.add(CookieEntry(origin, entryDomain, name, value, "/"))
                         }
                     }
                 }
             }
+            // Paksa cookie store menulis ke disk sekarang: login yang
+            // baru selesai tidak hilang kalau proses dimatikan Android.
+            try { cm.flush() } catch (_: Exception) {}
             out
         }
 
         lastSnapshotAt[accountId] = System.currentTimeMillis()
-        val merged = mergeCookieLists(target.cookies, captured)
-        val updatedAccounts = state.accounts.map {
-            if (it.id == accountId) it.copy(cookies = merged, visitedOrigins = origins.toList().takeLast(20)) else it
+        // Ganti (bukan gabung buta) cookie untuk domain yang berhasil
+        // ditangkap: cookie yang sudah dihapus/di-logout situs atau
+        // dirotasi Google tidak boleh hidup lagi dari salinan lama.
+        // Domain yang tangkapannya kosong dipertahankan (halaman
+        // mungkin belum sempat muat, jangan hapus sesi tersimpan).
+        val capturedDomains = captured.map { it.domain }.toSet()
+        val retained = target.cookies.filter { old ->
+            val oldDomain = storageDomainFor(old.domain.trimStart('.'))
+            old.domain !in capturedDomains && oldDomain !in capturedDomains
         }
-        saveState(state.copy(accounts = updatedAccounts))
+        val merged = mergeCookieLists(retained, captured)
+        // Baca state segar sebelum simpan supaya tidak menimpa
+        // perubahan lain (mis. activeAccountId) yang terjadi barusan.
+        val fresh = loadState()
+        val updatedAccounts = fresh.accounts.map {
+            if (it.id == accountId) it.copy(cookies = merged, visitedOrigins = origins.toList().takeLast(30)) else it
+        }
+        saveState(fresh.copy(accounts = updatedAccounts))
     }
 
     suspend fun prepareWebViewForAccount(targetAccountId: String, extraOriginsBeforeSwitch: Collection<String>) {
-        val state = loadState()
-        val previousId = state.activeAccountId
-        if (previousId == targetAccountId) return
-        // Snapshot akun sebelumnya baru saja diambil saat browser ditutup;
-        // jangan ulangi (itu salah satu biang lambat buka akun).
-        val lastSnap = if (previousId != null) lastSnapshotAt[previousId] ?: 0L else 0L
-        if (previousId != null && System.currentTimeMillis() - lastSnap > 30_000L) {
-            snapshotActiveCookiesToAccount(previousId, extraOriginsBeforeSwitch)
-        }
-
-        val freshState = loadState()
-        val targetAccount = freshState.accounts.find { it.id == targetAccountId } ?: return
-
-        if (previousId != targetAccountId) {
-            clearCookiesOnly()
+        cookieMutex.withLock {
+            val state = loadState()
+            val previousId = state.activeAccountId
+            if (previousId != null && previousId != targetAccountId) {
+                // Selalu snapshot akun sebelumnya sebelum cookie global
+                // dibersihkan. Dulu ada lewati-30-detik yang bisa
+                // membuang cookie login yang baru saja dibuat.
+                snapshotLocked(previousId, extraOriginsBeforeSwitch)
+            }
+            val freshState = loadState()
+            val targetAccount = freshState.accounts.find { it.id == targetAccountId } ?: return@withLock
+            if (previousId != targetAccountId) {
+                clearCookiesOnly()
+            }
+            // Inject SELALU, termasuk membuka akun yang sama lagi:
+            // setelah proses aplikasi mati, cookie sesi di store bisa
+            // kosong walau activeAccountId masih menunjuk akun ini;
+            // dulu early-return membuat Gmail minta login ulang.
             injectCookies(targetAccount.cookies)
             saveState(freshState.copy(activeAccountId = targetAccountId))
         }
@@ -264,9 +345,8 @@ class CookieVault(private val context: Context) {
         if (cookies.isEmpty()) return
         withContext(Dispatchers.Main) {
             val cm = CookieManager.getInstance()
-            // Di sini tidak ada referensi WebView, jadi pengaturan cookie
-            // pihak ketiga tidak bisa diubah dari sini; itu diatur per
-            // WebView di BrowserActivity.setupWebView (mati secara bawaan).
+            // Cookie pihak ketiga diatur per WebView di
+            // BrowserActivity.setupWebView (sejak v1.7.1 menyala).
             cm.setAcceptCookie(true)
             for (c in cookies) {
                 val cleanHost = c.domain.trimStart('.').ifBlank { extractHost(c.url) }
@@ -277,11 +357,13 @@ class CookieVault(private val context: Context) {
                 val domainAttr = if (!isHost && c.domain.startsWith(".")) "; Domain=${c.domain}" else ""
                 val secureAttr = if (isSecure) "; Secure" else ""
                 val pathAttr = if (isHost) "/" else c.path.ifBlank { "/" }
-                val cookieStr = "${c.name}=${c.value}; Path=$pathAttr$domainAttr$secureAttr"
+                // Max-Age panjang: tanpa ini cookie hasil inject adalah
+                // cookie sesi yang dibuang saat proses WebView mati,
+                // salah satu penyebab Gmail minta login ulang.
+                val cookieStr = "${c.name}=${c.value}; Path=$pathAttr$domainAttr$secureAttr; Max-Age=31536000"
                 cm.setCookie(targetUrl, cookieStr)
             }
-            // Tanpa flush(): flush memblokir UI; CookieManager menyimpan
-            // sendiri secara asinkron.
+            try { cm.flush() } catch (_: Exception) {}
         }
     }
 
@@ -339,7 +421,16 @@ class CookieVault(private val context: Context) {
             val cat = try { ServiceCategory.valueOf(o.optString("category", "AI")) } catch (_: Exception) { ServiceCategory.AI }
             services.add(ServiceDef(o.getString("id"), o.getString("name"), o.getString("url"), cat, o.optLong("badgeColorHex", 0xFF3B82F6), o.optBoolean("isCustom", false)))
         }
-        val finalServices = if (services.isEmpty()) DefaultCatalog.defaultServices else (services + DefaultCatalog.defaultServices).distinctBy { it.id }
+        // Layanan bawaan memakai definisi terbaru (nama/URL/kategori)
+        // supaya perbaikan URL seperti Gmail berlaku juga di instalasi
+        // lama; layanan custom pengguna dipertahankan apa adanya.
+        val defaultsById = DefaultCatalog.defaultServices.associateBy { it.id }
+        val refreshed = services.map { svc ->
+            val def = defaultsById[svc.id]
+            if (def != null && !svc.isCustom) def else svc
+        }
+        val finalServices = if (refreshed.isEmpty()) DefaultCatalog.defaultServices
+            else (refreshed + DefaultCatalog.defaultServices).distinctBy { it.id }
 
         val accounts = mutableListOf<AccountSlot>()
         val accArr = root.optJSONArray("accounts") ?: JSONArray()

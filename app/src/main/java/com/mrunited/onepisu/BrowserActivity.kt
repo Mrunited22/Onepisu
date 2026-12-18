@@ -133,6 +133,27 @@ class BrowserActivity : ComponentActivity() {
     private var currentFullscreen: Boolean = false
 
     private var mainWebView: WebView? = null
+    @Volatile private var lastPageSnapshotAt: Long = 0L
+
+    private fun isGoogleServiceUrl(url: String): Boolean =
+        url.contains("google.com") || url.contains("youtube.com")
+
+    /** Snapshot cookie di latar belakang (terkunci di CookieVault,
+     *  aman dari balapan ganti akun). Dipakai setelah halaman selesai
+     *  muat dan saat aplikasi dijeda, supaya login yang baru selesai
+     *  langsung tersimpan walau aplikasi kemudian dimatikan. */
+    private fun snapshotCookiesSoon(force: Boolean = false) {
+        if (slotId.isBlank()) return
+        val now = System.currentTimeMillis()
+        if (!force && now - lastPageSnapshotAt < 5_000L) return
+        lastPageSnapshotAt = now
+        val originsCopy = LinkedHashSet(visitedOrigins)
+        val v = vault
+        val id = slotId
+        bgScope.launch {
+            try { v.snapshotActiveCookiesToAccount(id, originsCopy) } catch (_: Exception) {}
+        }
+    }
     private var splitWebView: WebView? = null
     private var webrtcScriptHandlers = mutableListOf<ScriptHandler>()
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
@@ -186,7 +207,17 @@ class BrowserActivity : ComponentActivity() {
 
         setContent {
             OnepisuTheme {
-                var isDesktop by remember { mutableStateOf(baseUrl.contains("whatsapp.com")) }
+                // Gmail/Drive/WhatsApp: tampilan desktop jauh lebih
+                // gampang login dan dipakai daripada versi mobile
+                // dasar; UA desktop juga stabil antar sesi.
+                var isDesktop by remember {
+                    mutableStateOf(
+                        baseUrl.contains("whatsapp.com") ||
+                        baseUrl.contains("mail.google.com") ||
+                        baseUrl.contains("drive.google.com")
+                    )
+                }
+                var currentUrl by remember { mutableStateOf("") }
                 var isSplit by remember { mutableStateOf(false) }
                 var isFullscreen by remember { mutableStateOf(false) }
                 var progress by remember { mutableIntStateOf(0) }
@@ -198,8 +229,15 @@ class BrowserActivity : ComponentActivity() {
                 // Tanpa cek IP, tanpa gate, tanpa tunggu tunnel.
                 fun loadAccountPage(reloadOnly: Boolean = false) {
                     val wv = mainWebView ?: return
-                    val pooledPageReady = resumedFromPool && !reloadOnly &&
-                        !wv.url.isNullOrBlank() && wv.url != "about:blank"
+                    val pooledUrl = wv.url ?: ""
+                    // Halaman pool yang berhenti di layar login (mis.
+                    // accounts.google.com) jangan ditampilkan lagi:
+                    // cookie sesi baru saja di-inject ulang, muat dari
+                    // alamat layanan supaya langsung masuk.
+                    val pooledOnLoginPage = pooledUrl.contains("accounts.google.com") ||
+                        pooledUrl.contains("/login") || pooledUrl.contains("signin")
+                    val pooledPageReady = resumedFromPool && !reloadOnly && !pooledOnLoginPage &&
+                        pooledUrl.isNotBlank() && pooledUrl != "about:blank"
                     if (reloadOnly) wv.reload()
                     else if (!pooledPageReady) wv.loadUrl(baseUrl)
                 }
@@ -289,7 +327,7 @@ class BrowserActivity : ComponentActivity() {
                                     }
                                     wv.also {
                                         mainWebView = it
-                                        setupWebView(it, { progress = it }, { if (it.isNotBlank()) currentTitle = it }, isResume = resumedFromPool)
+                                        setupWebView(it, { progress = it }, { if (it.isNotBlank()) currentTitle = it }, isResume = resumedFromPool, onUrl = { currentUrl = it })
                                         loadAccountPage(reloadOnly = false)
                                     }
                                 },
@@ -322,6 +360,26 @@ class BrowserActivity : ComponentActivity() {
                                     modifier = Modifier.fillMaxWidth().weight(0.45f)
                                 )
                             }
+                        }
+                    }
+
+                    // Petunjuk passkey: WebView tidak selalu bisa
+                    // memakai passkey; jalur password/kode tetap ada
+                    // lewat "Coba cara lain" di halaman Google.
+                    if (currentUrl.contains("accounts.google.com")) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color(0xE60F172A))
+                                .border(1.dp, GoldAccent.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                        ) {
+                            Text(
+                                "Diminta passkey? Ketuk \"Coba cara lain\" lalu pilih password atau kode verifikasi.",
+                                color = TextPrimary, fontSize = 12.sp, textAlign = TextAlign.Center
+                            )
                         }
                     }
 
@@ -367,17 +425,15 @@ class BrowserActivity : ComponentActivity() {
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private fun setupWebView(webView: WebView, onProgress: (Int) -> Unit, onTitle: (String) -> Unit, isResume: Boolean = false) {
+    private fun setupWebView(webView: WebView, onProgress: (Int) -> Unit, onTitle: (String) -> Unit, isResume: Boolean = false, onUrl: (String) -> Unit = {}) {
         val cm = CookieManager.getInstance()
         cm.setAcceptCookie(true)
-        // Cookie pihak ketiga (pelacak antar-situs) mati secara bawaan.
-        // WebView tidak mendukung izin per-domain login, jadi pengguna bisa
-        // menyalakannya lagi lewat saklar di menu Jaringan jika login gagal.
-        cm.setAcceptThirdPartyCookies(
-            webView,
-            getSharedPreferences("onepisu_net", MODE_PRIVATE)
-                .getBoolean("allowThirdPartyCookies", false)
-        )
+        // v1.7.1: cookie pihak ketiga MENYALA. Dulu mati dan saklarnya
+        // ikut hilang bersama menu Jaringan, jadi selalu mati: sesi
+        // Google lintas domain (accounts <-> mail/drive) putus dan
+        // Gmail minta login berulang. Mode normal tanpa VPN tidak
+        // butuh pemblokiran ini.
+        cm.setAcceptThirdPartyCookies(webView, true)
         // Pasang pemati WebRTC sejak awal dokumen untuk semua layanan.
         if (!isResume && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
             try {
@@ -402,7 +458,12 @@ class BrowserActivity : ComponentActivity() {
             setSupportMultipleWindows(true)
             javaScriptCanOpenWindowsAutomatically = true
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-            userAgentString = if (baseUrl.contains("whatsapp.com")) DESKTOP_UA else MOBILE_UA
+            userAgentString = if (
+                baseUrl.contains("whatsapp.com") ||
+                baseUrl.contains("mail.google.com") ||
+                baseUrl.contains("drive.google.com")
+            ) DESKTOP_UA else MOBILE_UA
+            if (userAgentString == DESKTOP_UA) loadWithOverviewMode = true
             // v1.7 ngebut: cache penuh, gambar langsung, pre-raster.
             cacheMode = WebSettings.LOAD_DEFAULT
             loadsImagesAutomatically = true
@@ -477,8 +538,13 @@ class BrowserActivity : ComponentActivity() {
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
+                if (!url.isNullOrBlank()) onUrl(url)
                 if (!url.isNullOrBlank() && (url.startsWith("http://") || url.startsWith("https://"))) {
                     visitedOrigins.add(vault.normalizeOrigin(url))
+                    // Simpan cookie segera setelah halaman selesai,
+                    // terutama sesudah login Google selesai dan
+                    // mendarat di Gmail/Drive.
+                    snapshotCookiesSoon()
                 }
             }
         }
@@ -645,8 +711,10 @@ class BrowserActivity : ComponentActivity() {
 
     override fun onPause() {
         super.onPause()
-        // Dulu: flush + snapshot tiap pause (termasuk buka file chooser)
-        // = terasa berat. Snapshot cukup saat tutup/ganti akun.
+        // v1.7.1: snapshot ringan di latar belakang tiap jeda supaya
+        // sesi login tidak hilang kalau Android mematikan proses.
+        // Terkunci + ter-debounce, tidak memblokir UI.
+        snapshotCookiesSoon()
     }
 
     override fun onDestroy() {
