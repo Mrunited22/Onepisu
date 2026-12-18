@@ -134,6 +134,15 @@ class BrowserActivity : ComponentActivity() {
 
     private var mainWebView: WebView? = null
     @Volatile private var lastPageSnapshotAt: Long = 0L
+    @Volatile private var sawLoginPage: Boolean = false
+
+    private fun isLoginUrl(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        val u = url.lowercase()
+        return u.contains("accounts.google.com") ||
+            u.contains("/login") || u.contains("signin") ||
+            u.contains("/oauth") || u.contains("checkpoint")
+    }
 
     private fun isGoogleServiceUrl(url: String): Boolean =
         url.contains("google.com") || url.contains("youtube.com")
@@ -198,7 +207,19 @@ class BrowserActivity : ComponentActivity() {
             override fun handleOnBackPressed() {
                 val wv = mainWebView
                 if (wv != null && wv.canGoBack()) {
-                    wv.goBack()
+                    // Jangan pernah mendarat lagi di halaman login lama:
+                    // riwayat WebView sesudah login berisi halaman
+                    // login/redirect, tombol back HP dulu membawa user
+                    // ke sana sehingga terasa "login ulang terus".
+                    val list = try { wv.copyBackForwardList() } catch (_: Exception) { null }
+                    val prevUrl = if (list != null && list.currentIndex > 0) {
+                        list.getItemAtIndex(list.currentIndex - 1)?.url
+                    } else null
+                    if (isLoginUrl(prevUrl)) {
+                        saveCookiesAndClose()
+                    } else {
+                        wv.goBack()
+                    }
                 } else {
                     saveCookiesAndClose()
                 }
@@ -263,9 +284,24 @@ class BrowserActivity : ComponentActivity() {
                                     .background(NavyCard)
                                     .padding(horizontal = 4.dp, vertical = 4.dp)
                             ) {
-                                IconButton(onClick = { saveCookiesAndClose() }) {
-                                    Icon(Icons.Default.ArrowBack, contentDescription = "Tutup", tint = GoldAccent)
+                                // Area sentuh besar (52dp) + ikon jelas:
+                                // panah kecil dulu susah ditekan.
+                                Box(
+                                    modifier = Modifier
+                                        .size(52.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(NavyCardInner)
+                                        .clickable { saveCookiesAndClose() },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.Default.ArrowBack,
+                                        contentDescription = "Kembali ke dashboard",
+                                        tint = GoldAccent,
+                                        modifier = Modifier.size(30.dp)
+                                    )
                                 }
+                                Spacer(Modifier.width(6.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     val titleTop = slotName
                                     Text(titleTop, color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -287,13 +323,13 @@ class BrowserActivity : ComponentActivity() {
                                 }
                                 IconButton(onClick = {
                                     mainWebView?.reload()
-                                }) {
-                                    Icon(Icons.Default.Refresh, contentDescription = "Reload", tint = GoldAccent)
+                                }, modifier = Modifier.size(48.dp)) {
+                                    Icon(Icons.Default.Refresh, contentDescription = "Reload", tint = GoldAccent, modifier = Modifier.size(26.dp))
                                 }
                                 IconButton(onClick = {
                                     mainWebView?.loadUrl(baseUrl)
-                                }) {
-                                    Icon(Icons.Default.Home, contentDescription = "Home", tint = TextSecondary)
+                                }, modifier = Modifier.size(48.dp)) {
+                                    Icon(Icons.Default.Home, contentDescription = "Home", tint = TextSecondary, modifier = Modifier.size(26.dp))
                                 }
                             }
                         }
@@ -418,7 +454,7 @@ class BrowserActivity : ComponentActivity() {
                 .background(if (active) GoldAccent else NavyCardInner)
                 .border(1.dp, if (active) GoldAccent else NavyBorder, RoundedCornerShape(8.dp))
                 .clickable { onClick() }
-                .padding(horizontal = 7.dp, vertical = 5.dp)
+                .padding(horizontal = 11.dp, vertical = 11.dp)
         ) {
             Text(label, color = if (active) Color(0xFF0F172A) else TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
         }
@@ -530,6 +566,7 @@ class BrowserActivity : ComponentActivity() {
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                 super.onPageStarted(view, url, favicon)
+                if (isLoginUrl(url)) sawLoginPage = true
                 if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
                     // Cadangan pemati WebRTC untuk semua layanan.
                     view?.evaluateJavascript(WEBRTC_OFF_JS, null)
@@ -545,6 +582,14 @@ class BrowserActivity : ComponentActivity() {
                     // terutama sesudah login Google selesai dan
                     // mendarat di Gmail/Drive.
                     snapshotCookiesSoon()
+                    // Baru saja melewati halaman login dan sekarang
+                    // sampai halaman layanan: bersihkan riwayat
+                    // login/redirect supaya tombol back HP tidak
+                    // membawa kembali ke layar login.
+                    if (sawLoginPage && !isLoginUrl(url)) {
+                        sawLoginPage = false
+                        try { view?.clearHistory() } catch (_: Exception) {}
+                    }
                 }
             }
         }
