@@ -147,7 +147,13 @@ class CookieVault(private val context: Context) {
             } else {
                 currentById[acc.id] = existing.copy(
                     isFavorite = existing.isFavorite || acc.isFavorite,
-                    cookies = mergeCookieLists(existing.cookies, acc.cookies),
+                    // v1.7.2: cookie yang SUDAH ada di HP menang atas
+                    // cookie dari file import. File export lama membawa
+                    // cookie basi/kedaluwarsa; dulu cookie import
+                    // menimpa sesi Gmail yang masih segar sehingga
+                    // Gmail minta login ulang setelah import.
+                    // Import hanya mengisi cookie yang belum ada.
+                    cookies = mergeCookieLists(acc.cookies, existing.cookies),
                     visitedOrigins = (existing.visitedOrigins + acc.visitedOrigins).distinct()
                 )
             }
